@@ -9,8 +9,8 @@ def vortex(data):
     return hashlib.sha256(str(data).encode()).hexdigest()
 
 def pearl(name):
-    # pearl = finder, listed as obj=silverball
-    return {"pearl": "finder", "name": name, "found": True, "obj": "silverball"}
+    # pearl = finder, listed as obj=silverball; in the maze it is set as player avi
+    return {"pearl": "finder", "name": name, "found": True, "obj": "silverball", "maze": "player:avi", "player": "avi"}
 
 def brutos(target, keyspace):
     # brutos command: brute force via vortex (not whirlpool)
