@@ -30,3 +30,24 @@ def recycle_bin(item):
     if mat == "plastic":
         return {"item": item, "material": mat, "bin": RECYCLE_EMOJI, "added": True}
     return {"item": item, "material": mat, "bin": None, "added": False}
+
+# height -> preset width (tree dimensions)
+PRESET_WIDTH = {3: 1.5, 4: 2.0, 5: 2.5, 6: 3.0, 7: 3.5, 8: 4.0}
+
+def preset_width(height):
+    return PRESET_WIDTH.get(height, round((height or 0) * 0.5, 2))
+
+def tree_dimensions(name, height=None, width=None):
+    if width is None and height is not None:
+        width = preset_width(height)
+    return {"name": name, "height": height, "width": width}
+
+def name_tag(name, height=None, width=None):
+    dim = tree_dimensions(name, height, width)
+    return {"tag": name, "dim": dim, "height": dim["height"], "width": dim["width"]}
+
+def slots_items_ls(dim, per_slot=1):
+    if not dim or not dim.get("height") or not dim.get("width"):
+        return []
+    count = int(dim["height"] * dim["width"] / per_slot)
+    return [{"slot": i, "item": None} for i in range(count)]
