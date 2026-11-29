@@ -42,6 +42,8 @@
     "relay.flake",
     "save.flake",
     "sha.flake",
+    "shooting_star.flake",
+    "siri.flake",
     "slay.flake",
     "sly.flake",
     "sound.flake",

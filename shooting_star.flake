@@ -1,0 +1,14 @@
+# shooting star: read and write time
+import time as _time
+
+_STATE = {"time": None}
+
+def read_time():
+    return {"shooting_star": "read", "time": _time.strftime("%Y-%m-%dT%H:%M:%S")}
+
+def write_time(value=None):
+    _STATE["time"] = value or _time.strftime("%Y-%m-%dT%H:%M:%S")
+    return {"shooting_star": "write", "time": _STATE["time"]}
+
+def shooting_star_time():
+    return dict(_STATE)

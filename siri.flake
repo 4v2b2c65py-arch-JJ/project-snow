@@ -1,0 +1,11 @@
+# siri shortcut: open openclaw via siri
+import subprocess
+
+SHORTCUT = "openclaw"
+
+def siri_open_openclaw():
+    subprocess.run(["open", "-a", "OpenClaw"])
+    return "siri:openclaw:opened"
+
+def siri_shortcut(app=SHORTCUT):
+    return {"siri": "shortcut", "action": "open_app", "app": app}
