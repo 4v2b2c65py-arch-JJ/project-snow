@@ -32,6 +32,7 @@
     "idevice_remote.flake",
     "install.flake",
     "ioreg.flake",
+    "jailbreak.flake",
     "jingle.flake",
     "kde.flake",
     "kernel.flake",

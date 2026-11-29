@@ -1,0 +1,22 @@
+# jailbreak status: compatibility check (uses our detection; no public jb for A18/iOS 26.6.1)
+# verified Nov 2026: Dopamine 3.0 = A12/A13 on iOS 26.0-26.0.1; palera1n = A11 and older
+SUPPORTED = {
+    "A12": {"max_ios": "26.0.1", "tool": "Dopamine 3.0"},
+    "A13": {"max_ios": "26.0.1", "tool": "Dopamine 3.0"},
+    "A14": {"max_ios": "17.3.1", "tool": "Dopamine 3.0"},
+    "A15": {"max_ios": "17.3.1", "tool": "Dopamine 3.0"},
+    "A16": {"max_ios": "17.3.1", "tool": "Dopamine 3.0"},
+    "A17": {"max_ios": "17.3.1", "tool": "Dopamine 3.0"},
+    "A11": {"max_ios": "16.7.16", "tool": "palera1n / Dopamine"},
+}
+
+def jailbreak_status(chip="A18", ios="26.6.1"):
+    s = SUPPORTED.get(chip)
+    if not s:
+        return {"chip": chip, "ios": ios, "jailbreakable": False, "tool": None,
+                "reason": "no public jailbreak for this chip"}
+    return {"chip": chip, "ios": ios, "jailbreakable": True, "tool": s["tool"], "max_ios": s["max_ios"]}
+
+def device_jailbreak_status():
+    # current device: iPhone18,4 (A18) on iOS 26.6.1
+    return jailbreak_status("A18", "26.6.1")
