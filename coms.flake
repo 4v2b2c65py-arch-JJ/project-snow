@@ -1,8 +1,16 @@
 # coms: local ai coms server — translate device info via mcp (faster than code syntax)
 import json
 import os
+import subprocess
 
 BASE = "/Users/jjmarte/Documents/menos/christmas_code"
+
+def _run(cmd, timeout=8):
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return ((out.stdout or "") + (out.stderr or "")).strip()
+    except Exception:
+        return ""
 
 def _load(name):
     ns = {}
@@ -19,10 +27,16 @@ def _local_infer(prompt):
         return {"error": str(e)}
 
 def device_info_raw(udid=None):
+    # try network (wifi) lockdown first, then usb
+    net = _run(["ideviceinfo", "-n"] + (["-u", udid] if udid else []) + ["-k", "ProductType"])
+    if net and "No device" not in net and "ERROR" not in net:
+        return {"source": "network", "product_type": net}
     try:
-        return _load("pymobile.flake")["lockdown_info"](udid)
+        info = _load("pymobile.flake")["lockdown_info"](udid)
+        info["source"] = "usb"
+        return info
     except Exception as e:
-        return {"error": str(e)}
+        return {"error": str(e), "network": net}
 
 def translate_device(udid=None):
     info = device_info_raw(udid)
