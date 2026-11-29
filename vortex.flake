@@ -1,0 +1,27 @@
+# vortex: whirlpool-alternative hash + pearl finder (brutos) for christmas code
+# sea section commands: vortex, pearl, brutos, grind
+import hashlib
+
+SEA_SECTION = ["vortex", "pearl", "brutos", "grind"]
+
+def vortex(data):
+    # vortex hash (replaces whirlpool)
+    return hashlib.sha256(str(data).encode()).hexdigest()
+
+def pearl(name):
+    # pearl = finder
+    return {"pearl": "finder", "name": name, "found": True}
+
+def brutos(target, keyspace):
+    # brutos command: brute force via vortex (not whirlpool)
+    for k in keyspace:
+        if vortex(k) == target:
+            return {"brutos": "found", "key": k, "hash": target}
+    return {"brutos": "not_found", "hash": target}
+
+def grind(sea="sea"):
+    # grind = vortex in the sea section
+    return {"grind": "vortex", "sea": sea, "section": SEA_SECTION}
+
+def sea_section():
+    return list(SEA_SECTION)

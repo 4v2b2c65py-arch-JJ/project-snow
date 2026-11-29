@@ -63,6 +63,7 @@
     "unpack.flake",
     "usb.flake",
     "vid.flake",
+    "vortex.flake",
     "wifi_discovery.flake"
   ]
 }
