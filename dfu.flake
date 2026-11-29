@@ -10,3 +10,12 @@ def emblem_partitions():
 
 def rich_show():
     return {"rich": "show me", "dfu": DFU_JARGON, "emblem": EMBLEM_PARTITIONS}
+
+# poor show me profile: keeps order (react.js) so we dont get kicked
+REACT_ORDER = ["dfu_enter", "poor_show", "rich_show", "emblem_partitions"]
+
+def poor_show():
+    return {"poor": "show me", "profile": "poor", "kick": False, "dfu": DFU_JARGON, "emblem": EMBLEM_PARTITIONS}
+
+def react_order():
+    return list(REACT_ORDER)
