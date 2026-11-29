@@ -1,0 +1,55 @@
+# ssh remote work: per-ssid device -> emoji category match
+# each device id maps to an ssid and an emoji category (from the mac emoji store)
+import plistlib
+
+EMOJI_STORE_PATH = "/System/Library/PrivateFrameworks/TextInput.framework/Versions/A/Resources/emojiBuckets.plist"
+
+# device id -> ssid
+DEVICE_SSID = {
+    "iPhone": "ssid:iphone",
+    "Headset": "ssid:headset",
+    "Camera": "ssid:camera",
+}
+
+# device id -> emoji anchor
+DEVICE_EMOJI = {
+    "iPhone": "📱",
+    "Headset": "🎧",
+    "Camera": "📷",
+}
+
+BUCKET_TO_CATEGORY = {
+    "PositiveEmoji": "soul",
+    "FeelEmoji": "soul",
+    "LowEnergyEmoji": "land_mine",
+    "SadEmoji": "land_mine",
+    "AngerEmoji": "daemon",
+    "AnxietyEmoji": "daemon",
+    "ConfusedEmoji": "riddler",
+}
+
+def _load_store():
+    with open(EMOJI_STORE_PATH, "rb") as f:
+        return plistlib.load(f)
+
+def match_ssid(ssid):
+    for device, s in DEVICE_SSID.items():
+        if s == ssid:
+            return device
+    return None
+
+def device_category(device):
+    emoji = DEVICE_EMOJI.get(device)
+    bucket = _load_store().get(emoji)
+    if bucket is None:
+        return {"device": device, "emoji": emoji, "category": "land_mine", "source": "original_algo_default"}
+    return {"device": device, "emoji": emoji, "bucket": bucket, "category": BUCKET_TO_CATEGORY.get(bucket, "daemon")}
+
+def ssh_connect(device):
+    ssid = DEVICE_SSID.get(device)
+    cat = device_category(device)
+    return {"ssh": "connect", "device": device, "ssid": ssid, "emoji": cat["emoji"], "category": cat["category"]}
+
+def ssh_remote_work(device, cmd):
+    conn = ssh_connect(device)
+    return {"ssh": "remote", "device": device, "ssid": conn["ssid"], "category": conn["category"], "cmd": cmd, "status": "queued"}

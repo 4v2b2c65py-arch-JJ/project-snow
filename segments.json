@@ -54,6 +54,7 @@
     "soul.flake",
     "sound.flake",
     "spirit.flake",
+    "ssh.flake",
     "unpack.flake",
     "usb.flake",
     "vid.flake"
