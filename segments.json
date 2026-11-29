@@ -11,6 +11,7 @@
     "chrsecs.flake",
     "chrsnan.flake",
     "colour.flake",
+    "coms.flake",
     "cpu.flake",
     "debug.flake",
     "dream_daemon.flake",
