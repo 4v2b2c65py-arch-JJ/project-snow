@@ -26,6 +26,7 @@
     "hz.flake",
     "index.flake",
     "idevice_ssh.flake",
+    "idevice_remote.flake",
     "install.flake",
     "ioreg.flake",
     "jingle.flake",
