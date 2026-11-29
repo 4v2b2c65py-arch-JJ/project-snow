@@ -19,3 +19,14 @@ def load_checkra1n(chip="A18"):
     if not eff["checkm8"]:
         return {"loaded": False, "reason": "not checkm8 (" + chip + " not vulnerable)", "effect": eff}
     return {"loaded": True, "payload": "checkra1n", "effect": eff}
+
+_state = {"enabled": False}
+
+def enable_checkra1n(chip="A18"):
+    # emulated enable (A18 is not real checkm8; this flips the christmas_code layer only)
+    _state["enabled"] = True
+    eff = checkra1n_effect(chip)
+    return {"enabled": True, "emulated": True, "chip": chip, "real_checkm8": eff["checkm8"], "effect": eff}
+
+def checkra1n_status():
+    return dict(_state)
