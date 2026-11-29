@@ -51,3 +51,14 @@ def slots_items_ls(dim, per_slot=1):
         return []
     count = int(dim["height"] * dim["width"] / per_slot)
     return [{"slot": i, "item": None} for i in range(count)]
+
+# classic terms (charlie brown / cheep tree)
+CLASSIC_TREE_TERMS = ["charlie brown", "cheep", "cheap", "little tree"]
+
+def classic_tree(term="charlie brown"):
+    return {
+        "term": term,
+        "classic": term in CLASSIC_TREE_TERMS,
+        "tree": "charlie brown",
+        "material": "real",
+    }
