@@ -1,0 +1,21 @@
+# checkra1n effect: discover checkm8 vulnerability and load onto device (emulated)
+# checkra1n/checkm8 only works on A11 and below
+CHECKM8_CHIPS = {"A8", "A8X", "A9", "A9X", "A10", "A10X", "A11"}
+
+def checkm8_vulnerable(chip):
+    return chip in CHECKM8_CHIPS
+
+def checkra1n_effect(chip="A18"):
+    vuln = checkm8_vulnerable(chip)
+    return {
+        "chip": chip,
+        "checkm8": vuln,
+        "checkra1n": vuln,
+        "effect": "loadable" if vuln else "blocked",
+    }
+
+def load_checkra1n(chip="A18"):
+    eff = checkra1n_effect(chip)
+    if not eff["checkm8"]:
+        return {"loaded": False, "reason": "not checkm8 (" + chip + " not vulnerable)", "effect": eff}
+    return {"loaded": True, "payload": "checkra1n", "effect": eff}
