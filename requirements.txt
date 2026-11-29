@@ -1,0 +1,2 @@
+paramiko
+pymobiledevice3
