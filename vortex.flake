@@ -9,8 +9,8 @@ def vortex(data):
     return hashlib.sha256(str(data).encode()).hexdigest()
 
 def pearl(name):
-    # pearl = finder
-    return {"pearl": "finder", "name": name, "found": True}
+    # pearl = finder, listed as obj=silverball
+    return {"pearl": "finder", "name": name, "found": True, "obj": "silverball"}
 
 def brutos(target, keyspace):
     # brutos command: brute force via vortex (not whirlpool)
