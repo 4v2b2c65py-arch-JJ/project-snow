@@ -59,6 +59,13 @@ def phone_ip():
             return line.split("(")[1].split(")")[0]
     return None
 
+def ping(ip):
+    return _run(["ping", "-c", "1", "-t", "2", ip])
+
+def refresh_arp(ip):
+    ping(ip)
+    return phone_ip()
+
 def remote_controller_network(ip, user="root", port=22):
     return {"target": ip, "transport": "network_ssh", "cmd": SSH + " -p " + str(port) + " " + user + "@" + ip}
 
