@@ -42,6 +42,7 @@
     "obm.flake",
     "old_lit.flake",
     "present.flake",
+    "rainbow.flake",
     "recall.flake",
     "relay.flake",
     "save.flake",

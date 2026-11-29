@@ -1,0 +1,12 @@
+# rainbow: ponied device (unicorn)
+RAINBOW = "rainbow"
+PONED_DEVICE = "poned"
+
+def rainbow():
+    return {"emoji": "🦄", "rainbow": RAINBOW}
+
+def ponied_device():
+    return {"emoji": "🦄", "device": PONED_DEVICE, "rainbow": RAINBOW}
+
+def rainbow_poned():
+    return {"emoji": "🦄", "rainbow": PONED_DEVICE + " device"}
