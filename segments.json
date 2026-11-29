@@ -15,6 +15,7 @@
     "cpu.flake",
     "debug.flake",
     "dfu.flake",
+    "dfu_emul.flake",
     "dream_daemon.flake",
     "emoji_label.flake",
     "envoloper.flake",

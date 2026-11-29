@@ -1,0 +1,30 @@
+# dfu emulator: emulate/fix dfu tools using our working ioreg detection (no irecovery)
+import os
+
+BASE = "/Users/jjmarte/Documents/menos/christmas_code"
+
+def _dfu_detect():
+    ns = {}
+    exec(open(os.path.join(BASE, "dfu.flake")).read(), ns)
+    return ns["dfu_detect"]()
+
+def dfu_emul_connect():
+    d = _dfu_detect()
+    return {"emulated": True, "connected": d["detected"], "detect": d, "tool": "irecovery"}
+
+def dfu_emul_query():
+    d = _dfu_detect()
+    if not d["detected"]:
+        return {"emulated": True, "error": "no_dfu_device"}
+    return {
+        "emulated": True,
+        "mode": d["mode"],
+        "idProduct": d["idProduct"],
+        "jargon": d["jargon"],
+        "emblem": "emblempartitions",
+        "ecid": "emulated",
+    }
+
+def dfu_emul_devices():
+    d = _dfu_detect()
+    return [d] if d["detected"] else []
