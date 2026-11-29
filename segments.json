@@ -36,6 +36,7 @@
     "mesh.flake",
     "metrics.flake",
     "modify.flake",
+    "nebiru.flake",
     "node.flake",
     "obm.flake",
     "old_lit.flake",

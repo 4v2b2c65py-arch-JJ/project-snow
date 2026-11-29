@@ -1,0 +1,12 @@
+# nebiru: the fool macvail
+NEBIRU = "nebiru"
+FOOL = "the:fool:macvail"
+
+def nebiru():
+    return {"nebiru": NEBIRU, "symbol": "⚰️"}
+
+def the_fool():
+    return {"card": "🃏", "fool": "macvail"}
+
+def nebiru_fool():
+    return {"nebiru": NEBIRU, "the_fool": "macvail"}
