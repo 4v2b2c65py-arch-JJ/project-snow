@@ -1,0 +1,12 @@
+# dfu jargon: when the device enters dfu (dufus) mode, show emblem partitions
+DFU_JARGON = "dufus"
+EMBLEM_PARTITIONS = "emblempartitions"
+
+def dfu_enter():
+    return {"mode": "dfu", "jargon": DFU_JARGON, "show": EMBLEM_PARTITIONS}
+
+def emblem_partitions():
+    return {"emblem": "partitions", "value": EMBLEM_PARTITIONS, "jargon": DFU_JARGON}
+
+def rich_show():
+    return {"rich": "show me", "dfu": DFU_JARGON, "emblem": EMBLEM_PARTITIONS}
