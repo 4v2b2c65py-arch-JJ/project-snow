@@ -1,0 +1,29 @@
+# pymobile: pymobiledevice3 (open source) wrapper, altered for christmas code
+import asyncio
+
+def usbmux_devices():
+    try:
+        from pymobiledevice3.usbmux import list_devices
+        return asyncio.run(list_devices())
+    except Exception as e:
+        return {"error": str(e)}
+
+def lockdown_info(udid=None):
+    try:
+        from pymobiledevice3.lockdown import create_using_usbmux
+        async def _go():
+            ld = await create_using_usbmux(udid=udid) if udid else await create_using_usbmux()
+            return {"udid": ld.udid, "product_type": await ld.get_value(key="ProductType")}
+        return asyncio.run(_go())
+    except Exception as e:
+        return {"error": str(e)}
+
+def app_list(udid=None):
+    try:
+        from pymobiledevice3.lockdown import create_using_usbmux
+        async def _go():
+            ld = await create_using_usbmux(udid=udid) if udid else await create_using_usbmux()
+            return await ld.get_value(key="com.apple.mobile.installation.plist")
+        return asyncio.run(_go())
+    except Exception as e:
+        return {"error": str(e)}

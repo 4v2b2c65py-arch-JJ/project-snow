@@ -1,0 +1,21 @@
+# ssh client: openssh-compatible remote exec via paramiko (open source, altered for christmas code)
+import paramiko
+
+def ssh_connect(host, user="root", port=22, password=None, keyfile=None):
+    client = paramiko.SSHClient()
+    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    kwargs = {"hostname": host, "port": port, "username": user, "timeout": 8}
+    if keyfile:
+        kwargs["key_filename"] = keyfile
+    if password:
+        kwargs["password"] = password
+    client.connect(**kwargs)
+    return client
+
+def ssh_exec(client, cmd):
+    _stdin, stdout, stderr = client.exec_command(cmd)
+    return {"cmd": cmd, "out": stdout.read().decode(errors="replace"), "err": stderr.read().decode(errors="replace")}
+
+def ssh_close(client):
+    client.close()
+    return "closed"
