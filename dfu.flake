@@ -1,6 +1,24 @@
 # dfu jargon: when the device enters dfu (dufus) mode, show emblem partitions
+import subprocess
+
 DFU_JARGON = "dufus"
 EMBLEM_PARTITIONS = "emblempartitions"
+DFU_IDPRODUCTS = {6273: "debug_usb", 4647: "dfu", 4736: "recovery"}
+
+def dfu_detect():
+    try:
+        out = subprocess.run(["ioreg", "-p", "IOUSB", "-l"], capture_output=True, text=True, timeout=8).stdout
+    except Exception:
+        return {"detected": False}
+    for line in out.splitlines():
+        if "idProduct" in line and "=" in line:
+            try:
+                pid = int(line.split("=")[1].strip())
+            except ValueError:
+                continue
+            if pid in DFU_IDPRODUCTS:
+                return {"detected": True, "idProduct": pid, "mode": DFU_IDPRODUCTS[pid], "jargon": DFU_JARGON}
+    return {"detected": False}
 
 def dfu_enter():
     return {"mode": "dfu", "jargon": DFU_JARGON, "show": EMBLEM_PARTITIONS}
