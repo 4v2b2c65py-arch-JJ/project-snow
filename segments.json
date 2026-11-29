@@ -60,6 +60,7 @@
     "spirit.flake",
     "ssh.flake",
     "ssh_client.flake",
+    "tree.flake",
     "unpack.flake",
     "usb.flake",
     "vid.flake",

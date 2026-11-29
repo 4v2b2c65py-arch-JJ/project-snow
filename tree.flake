@@ -1,0 +1,32 @@
+# christmas tree: material (plastic/real) determination + recycle bin emoji
+RECYCLE_EMOJI = "♻️"
+TRASH_EMOJI = "🗑️"
+
+FAKE_MATERIALS = ["plastic", "fake", "artificial", "synthetic"]
+REAL_MATERIALS = ["real", "wood", "natural", "organic"]
+
+def determine_material(item):
+    key = str(item).lower()
+    for f in FAKE_MATERIALS:
+        if f in key:
+            return "plastic"
+    for r in REAL_MATERIALS:
+        if r in key:
+            return "real"
+    return "unknown"
+
+def tree_cmd(item):
+    mat = determine_material(item)
+    return {
+        "cmd": "tree",
+        "item": item,
+        "material": mat,
+        "recycle": RECYCLE_EMOJI if mat == "plastic" else None,
+        "trash": TRASH_EMOJI if mat == "real" else None,
+    }
+
+def recycle_bin(item):
+    mat = determine_material(item)
+    if mat == "plastic":
+        return {"item": item, "material": mat, "bin": RECYCLE_EMOJI, "added": True}
+    return {"item": item, "material": mat, "bin": None, "added": False}
