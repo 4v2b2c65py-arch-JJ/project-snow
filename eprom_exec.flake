@@ -1,0 +1,32 @@
+# eprom execution tag: customised for this unit (iPhone18,4 / A18), replaces checkra1n naming
+EXECUTION_TAG = "eprom"
+UNIT = "iPhone18,4"
+CHECKM8_CHIPS = {"A8", "A8X", "A9", "A9X", "A10", "A10X", "A11"}
+
+def eprom_effect(chip="A18"):
+    vuln = chip in CHECKM8_CHIPS
+    return {
+        "tag": EXECUTION_TAG,
+        "unit": UNIT,
+        "chip": chip,
+        "checkm8": vuln,
+        "effect": "loadable" if vuln else "blocked",
+    }
+
+_state = {"enabled": False}
+
+def eprom_enable(chip="A18"):
+    _state["enabled"] = True
+    eff = eprom_effect(chip)
+    return {
+        "tag": EXECUTION_TAG,
+        "enabled": True,
+        "emulated": True,
+        "unit": UNIT,
+        "chip": chip,
+        "real_checkm8": eff["checkm8"],
+        "effect": eff,
+    }
+
+def eprom_status():
+    return {"tag": EXECUTION_TAG, "unit": UNIT, **_state}

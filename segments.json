@@ -21,6 +21,7 @@
     "emoji_label.flake",
     "envoloper.flake",
     "eprom.flake",
+    "eprom_exec.flake",
     "esim.flake",
     "flow.flake",
     "freq.flake",
