@@ -26,6 +26,7 @@
     "install.flake",
     "ioreg.flake",
     "jingle.flake",
+    "kde.flake",
     "kernel.flake",
     "krnls.flake",
     "lib.flake",

@@ -1,0 +1,28 @@
+# kde shortcut: linux (kde) open openclaw
+import os
+import subprocess
+
+SHORTCUT = "openclaw"
+
+DESKTOP_ENTRY = """[Desktop Entry]
+Type=Application
+Name=OpenClaw
+Comment=Open OpenClaw
+Exec=openclaw
+Terminal=false
+Categories=Utility;
+"""
+
+def kde_open_openclaw():
+    subprocess.run(["openclaw"])
+    return "kde:openclaw:opened"
+
+def kde_shortcut(app=SHORTCUT):
+    return {"kde": "shortcut", "action": "open_app", "app": app}
+
+def write_desktop_shortcut(path=None):
+    path = path or os.path.expanduser("~/.local/share/applications/openclaw.desktop")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(DESKTOP_ENTRY)
+    return {"kde": "desktop_shortcut", "path": path}
