@@ -53,11 +53,22 @@ def remote_controller(target):
         "cmd": IPROXY + " 2222 22 -u " + str(target) + " ; " + SSH + " -p 2222 root@localhost",
     }
 
+def phone_ip():
+    for line in _run(["arp", "-a"]).splitlines():
+        if "iphone" in line.lower() and "(" in line:
+            return line.split("(")[1].split(")")[0]
+    return None
+
+def remote_controller_network(ip, user="root", port=22):
+    return {"target": ip, "transport": "network_ssh", "cmd": SSH + " -p " + str(port) + " " + user + "@" + ip}
+
 def idevice_connection():
     udids = idevice_list()
+    ip = phone_ip()
     return {
         "idevice_present": bool(udids),
         "udids": udids,
         "accepted_hosts": accepted_hosts(),
         "controller": remote_controller(udids[0]) if udids else None,
+        "network_controller": remote_controller_network(ip) if ip else None,
     }
