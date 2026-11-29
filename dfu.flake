@@ -19,3 +19,8 @@ def poor_show():
 
 def react_order():
     return list(REACT_ORDER)
+
+def keep_alive(connection="poor"):
+    # if connection is poor, dont drop
+    drop = False
+    return {"connection": connection, "drop": drop, "keep": not drop}
