@@ -25,6 +25,7 @@
     "goodwill.flake",
     "hz.flake",
     "index.flake",
+    "idevice_ssh.flake",
     "install.flake",
     "ioreg.flake",
     "jingle.flake",

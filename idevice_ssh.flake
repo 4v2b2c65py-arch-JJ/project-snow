@@ -1,0 +1,63 @@
+# idevice ssh: compatible ssh remote controller for a device previously accepted by the mac
+# uses libimobiledevice (iproxy + ssh over usb) for paired idevices, system ssh for known hosts
+import subprocess
+
+KNOWN_HOSTS_PATH = "/Users/jjmarte/.ssh/known_hosts"
+SSH = "/usr/bin/ssh"
+IPROXY = "/usr/local/bin/iproxy"
+IDEVICE_ID = "/usr/local/bin/idevice_id"
+IDEVICE_INFO = "/usr/local/bin/ideviceinfo"
+IDEVICEPAIR = "/usr/local/bin/idevicepair"
+
+def _run(cmd, timeout=8):
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return (out.stdout or "") + (out.stderr or "")
+    except Exception:
+        return ""
+
+def accepted_hosts():
+    hosts = []
+    try:
+        for line in open(KNOWN_HOSTS_PATH):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            hosts.append(line.split()[0])
+    except FileNotFoundError:
+        pass
+    return hosts
+
+def idevice_list():
+    return [l.strip() for l in _run([IDEVICE_ID, "-l"]).splitlines() if l.strip()]
+
+def idevice_info(udid=None):
+    cmd = [IDEVICE_INFO]
+    if udid:
+        cmd += ["-u", udid]
+    return _run(cmd)
+
+def pair_status(udid=None):
+    cmd = [IDEVICEPAIR]
+    if udid:
+        cmd += ["-u", udid]
+    cmd += ["validate"]
+    return _run(cmd)
+
+def remote_controller(target):
+    if target in accepted_hosts():
+        return {"target": target, "transport": "system_ssh", "cmd": SSH + " " + target}
+    return {
+        "target": target,
+        "transport": "iproxy+ssh",
+        "cmd": IPROXY + " 2222 22 -u " + str(target) + " ; " + SSH + " -p 2222 root@localhost",
+    }
+
+def idevice_connection():
+    udids = idevice_list()
+    return {
+        "idevice_present": bool(udids),
+        "udids": udids,
+        "accepted_hosts": accepted_hosts(),
+        "controller": remote_controller(udids[0]) if udids else None,
+    }
