@@ -25,6 +25,9 @@ def _run(cmd, timeout=8):
 def cache_dirs():
     return list(CACHE_DIRS)
 
+def _sudo_ls(path):
+    return _run(["sudo", "-n", "ls", path])
+
 def cached_pairing_records():
     records = {}
     for d in CACHE_DIRS:
@@ -34,16 +37,27 @@ def cached_pairing_records():
             for p in glob.glob(os.path.join(d, "*.plist")):
                 records[os.path.basename(p).split(".")[0]] = p
         except PermissionError:
-            records[d] = "permission_denied"
+            listing = _sudo_ls(d)
+            if listing and "password" not in listing.lower():
+                for name in listing.split():
+                    if name.endswith(".plist"):
+                        records[name.split(".")[0]] = os.path.join(d, name)
+            else:
+                records[d] = "permission_denied"
     return records
+
+def network_devices():
+    return [l.strip() for l in _run([IDEVICE_ID, "-n"]).splitlines() if l.strip()]
 
 def reenable_remote(udid=None):
     cache = cached_pairing_records()
-    record = cache.get(udid) if udid else (next(iter(cache.values()), None))
+    record = cache.get(udid) if udid else next(iter(cache.values()), None)
+    net = network_devices()
     return {
         "remote": record is not None and record != "permission_denied",
         "udid": udid,
         "cache_record": record,
+        "network_devices": net,
         "transport": "network",
         "source": "idevice_previous_cache",
     }
@@ -55,7 +69,8 @@ def _handshake(udid):
     return {"state": "challenge_signed", "csr": csr, "response": response}
 
 def pair_and_handshake(udid=None):
-    udid = udid or (next(iter(cached_pairing_records()), None))
+    if not udid:
+        udid = next(iter(cached_pairing_records()), None) or (network_devices() or [None])[0]
     cmd = [IDEVICEPAIR] + (["-u", udid] if udid else []) + ["pair"]
     return {
         "udid": udid,
