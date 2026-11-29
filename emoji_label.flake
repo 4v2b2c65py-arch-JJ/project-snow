@@ -24,6 +24,25 @@ LABEL_COLOUR = {
     "hardware": "orange",
 }
 
+# pattern-recognition terms (from our repo vocabulary) per system bucket
+BUCKET_TO_PATTERN = {
+    "PositiveEmoji": "soul",
+    "FeelEmoji": "soul",
+    "LowEnergyEmoji": "land_mine",
+    "SadEmoji": "land_mine",
+    "AngerEmoji": "daemon",
+    "AnxietyEmoji": "daemon",
+    "ConfusedEmoji": "riddler",
+}
+
+PATTERN_TERM = {
+    "daemon": "persistent background process",
+    "land_mine": "hidden hazard / trap",
+    "soul": "beat + colour signature",
+    "riddler": "confusion / riddle gate",
+    "electron": "black hole light path",
+}
+
 def emoji_store_path():
     return EMOJI_STORE_PATH
 
@@ -35,9 +54,17 @@ def label_emoji(emoji, store=None):
     store = store if store is not None else load_emoji_store()
     bucket = store.get(emoji)
     if bucket is None:
-        return {"emoji": emoji, "label": None, "bucket": None, "colour": None}
+        return {"emoji": emoji, "label": None, "colour": None, "bucket": None, "pattern": None}
     label = BUCKET_TO_ALGO.get(bucket, "matrix")
-    return {"emoji": emoji, "bucket": bucket, "label": label, "colour": LABEL_COLOUR[label]}
+    pattern = BUCKET_TO_PATTERN.get(bucket, "daemon")
+    return {
+        "emoji": emoji,
+        "bucket": bucket,
+        "label": label,
+        "colour": LABEL_COLOUR[label],
+        "pattern": pattern,
+        "pattern_meaning": PATTERN_TERM.get(pattern),
+    }
 
 def label_all(store=None):
     store = store if store is not None else load_emoji_store()
@@ -49,4 +76,12 @@ def algo_summary(store=None):
     for emoji in store:
         lab = label_emoji(emoji, store)["label"]
         counts[lab] = counts.get(lab, 0) + 1
+    return counts
+
+def pattern_summary(store=None):
+    store = store if store is not None else load_emoji_store()
+    counts = {}
+    for emoji in store:
+        pat = label_emoji(emoji, store)["pattern"]
+        counts[pat] = counts.get(pat, 0) + 1
     return counts
