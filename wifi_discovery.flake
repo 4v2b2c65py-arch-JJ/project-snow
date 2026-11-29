@@ -1,0 +1,38 @@
+# wifi discovery: call out to the system krnl (wifi/bonjour) to discover devices
+# feeds real device readings to the mesh instead of node guessing
+import subprocess
+
+def _run(cmd, timeout=6):
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return out.stdout or ""
+    except subprocess.TimeoutExpired as e:
+        if isinstance(e.stdout, bytes):
+            return e.stdout.decode(errors="replace")
+        return e.stdout or ""
+    except Exception:
+        return ""
+
+def wifi_devices():
+    devices = []
+    for line in _run(["arp", "-a"]).splitlines():
+        line = line.strip()
+        if line:
+            devices.append({"proto": "arp", "raw": line})
+    return devices
+
+def bonjour_browse(service="_ssh._tcp", timeout=6):
+    return _run(["dns-sd", "-B", service, "local"], timeout=timeout)
+
+def system_wifi_ports():
+    return _run(["/usr/sbin/networksetup", "-listallhardwareports"])
+
+def discover_devices():
+    return {
+        "source": "system_kernel_wifi",
+        "arp": wifi_devices(),
+        "wifi_ports": system_wifi_ports(),
+    }
+
+def discovered_node_ids():
+    return [d["raw"] for d in wifi_devices()]

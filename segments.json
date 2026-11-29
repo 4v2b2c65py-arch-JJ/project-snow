@@ -58,6 +58,7 @@
     "ssh.flake",
     "unpack.flake",
     "usb.flake",
-    "vid.flake"
+    "vid.flake",
+    "wifi_discovery.flake"
   ]
 }
