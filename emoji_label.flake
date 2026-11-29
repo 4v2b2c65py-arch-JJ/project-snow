@@ -43,6 +43,32 @@ PATTERN_TERM = {
     "electron": "black hole light path",
 }
 
+# original initial algo (colour.flake): colour_for() defaults unmatched signals to "red"
+ORIGINAL_DEFAULT_COLOUR = "red"
+COLOUR_TO_LABEL = {v: k for k, v in LABEL_COLOUR.items()}
+COLOUR_TO_PATTERN = {
+    "green": "riddler",
+    "blue": "soul",
+    "red": "land_mine",
+    "purple": "soul",
+    "orange": "daemon",
+}
+
+def _fallback_label(emoji):
+    # none-mark (not in store): apply the original algo pattern match default
+    colour = ORIGINAL_DEFAULT_COLOUR
+    label = COLOUR_TO_LABEL.get(colour, "inactive")
+    pattern = COLOUR_TO_PATTERN.get(colour, "land_mine")
+    return {
+        "emoji": emoji,
+        "bucket": None,
+        "label": label,
+        "colour": colour,
+        "pattern": pattern,
+        "pattern_meaning": PATTERN_TERM.get(pattern),
+        "source": "original_algo_default",
+    }
+
 def emoji_store_path():
     return EMOJI_STORE_PATH
 
@@ -54,7 +80,7 @@ def label_emoji(emoji, store=None):
     store = store if store is not None else load_emoji_store()
     bucket = store.get(emoji)
     if bucket is None:
-        return {"emoji": emoji, "label": None, "colour": None, "bucket": None, "pattern": None}
+        return _fallback_label(emoji)
     label = BUCKET_TO_ALGO.get(bucket, "matrix")
     pattern = BUCKET_TO_PATTERN.get(bucket, "daemon")
     return {
