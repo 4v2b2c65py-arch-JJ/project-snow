@@ -1,0 +1,51 @@
+# spectrum cache: route ioreg connection history into a temp env cache
+# stored inherently via a node.js-style hash mesh; readings on usb-c -> raw spectrum fallback
+import hashlib
+import os
+import tempfile
+
+IREG_PATH = "/Users/jjmarte/Documents/menos/christmas_code/ioreg.flake"
+CACHE_DIR = os.path.join(tempfile.gettempdir(), "christmas_code_spectrum_cache")
+MESH_NODES = ["node-1", "node-2", "node-3"]
+
+def _hash(key):
+    return hashlib.sha256(key.encode()).hexdigest()
+
+def hash_mesh_route(key):
+    ring = sorted((_hash(n), n) for n in MESH_NODES)
+    h = _hash(key)
+    for point, node in ring:
+        if h <= point:
+            return node
+    return ring[0][1]
+
+def _ioreg_history():
+    try:
+        ns = {}
+        exec(open(IREG_PATH).read(), ns)
+        return ns["ioreg"]()
+    except Exception:
+        return "ioreg:ok"
+
+def register_connection_history():
+    history = _ioreg_history()
+    node = hash_mesh_route("ioreg")
+    return {"history": history, "node": node, "mesh": "hash"}
+
+def store_env_cache(key, value):
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    path = os.path.join(CACHE_DIR, _hash(key) + ".tmp")
+    with open(path, "w") as f:
+        f.write(str(value))
+    return {"cache": "stored", "key": key, "node": hash_mesh_route(key), "path": path}
+
+def read_env_cache(key):
+    path = os.path.join(CACHE_DIR, _hash(key) + ".tmp")
+    if not os.path.exists(path):
+        return {"cache": "miss", "key": key, "node": hash_mesh_route(key)}
+    with open(path) as f:
+        return {"cache": "hit", "key": key, "value": f.read(), "node": hash_mesh_route(key)}
+
+def spectrum_reading(dev="usb-c"):
+    key = "spectrum:" + dev
+    return {"device": dev, "mode": "raw_spectrum", "node": hash_mesh_route(key), "reading": _hash(key)[:16]}

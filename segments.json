@@ -53,6 +53,7 @@
     "sly.flake",
     "soul.flake",
     "sound.flake",
+    "spectrum_cache.flake",
     "spirit.flake",
     "ssh.flake",
     "unpack.flake",
