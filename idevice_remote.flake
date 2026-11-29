@@ -33,10 +33,7 @@ def cached_pairing_records():
     for d in CACHE_DIRS:
         if not os.path.isdir(d):
             continue
-        try:
-            for p in glob.glob(os.path.join(d, "*.plist")):
-                records[os.path.basename(p).split(".")[0]] = p
-        except PermissionError:
+        if not os.access(d, os.R_OK):
             listing = _sudo_ls(d)
             if listing and "password" not in listing.lower():
                 for name in listing.split():
@@ -44,6 +41,9 @@ def cached_pairing_records():
                         records[name.split(".")[0]] = os.path.join(d, name)
             else:
                 records[d] = "permission_denied"
+            continue
+        for p in glob.glob(os.path.join(d, "*.plist")):
+            records[os.path.basename(p).split(".")[0]] = p
     return records
 
 def network_devices():
