@@ -1,0 +1,3 @@
+# node pre record
+def pre_record(node):
+    return "recorded:" + node

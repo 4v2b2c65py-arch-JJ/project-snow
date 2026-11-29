@@ -1,0 +1,13 @@
+# tiny old literature
+# betle: blassed in chaprons
+def betle(snow, flakes):
+    return snow + " " + flakes
+
+# god: goodwill for segment titles
+segments = ["intro","verse","chorus"]
+
+# sunsets
+def sunsets(h):
+    if h < 17: return "morn"
+    if h < 20: return "gold"
+    return "night"

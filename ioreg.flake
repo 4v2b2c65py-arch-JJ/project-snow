@@ -1,0 +1,3 @@
+# ioreg equivalent for christmas code
+def ioreg():
+    return "ioreg:ok"

@@ -1,0 +1,95 @@
+# api mdm real control server uses terms in christmas code spot light dim command from iroge
+# <api> Light retrace char output \aporti:(placerinbrace=
+def spotlight_dim():
+    return "spotlight:dim"
+
+def enable_api_view():
+    return "api:view:enabled"
+
+_credentials = {}
+KEYCHAIN_ID = "mdm cred"
+CRED_FILE = "/Users/jjmarte/Documents/menos/christmas_code/mdm_cred.txt"
+
+def store_credential(name, value):
+    _credentials[name] = value
+    with open(CRED_FILE, "w") as f:
+        f.write(KEYCHAIN_ID + "=" + name + ":" + value + "\n")
+    return "stored:" + name
+
+def get_credential(name):
+    return _credentials.get(name)
+
+_handshake_sessions = {}
+
+def initiate_handshake(device_id, server_url):
+    session = {
+        "device_id": device_id,
+        "server_url": server_url,
+        "state": "initiated",
+        "challenge": None,
+        "device_cert": None,
+        "session_token": None
+    }
+    _handshake_sessions[device_id] = session
+    return {"status": "handshake_initiated", "device_id": device_id, "server_url": server_url}
+
+def generate_csr(device_id, subject):
+    session = _handshake_sessions.get(device_id)
+    if not session:
+        return {"error": "no_handshake_session"}
+    csr = f"CSR:{device_id}:{subject}:{_generate_key_pair()}"
+    session["csr"] = csr
+    session["state"] = "csr_generated"
+    return {"status": "csr_generated", "csr": csr}
+
+def _generate_key_pair():
+    import secrets
+    return secrets.token_hex(32)
+
+def process_challenge(device_id, challenge):
+    session = _handshake_sessions.get(device_id)
+    if not session:
+        return {"error": "no_handshake_session"}
+    session["challenge"] = challenge
+    session["state"] = "challenge_received"
+    response = _sign_challenge(challenge, session.get("csr", ""))
+    session["challenge_response"] = response
+    session["state"] = "challenge_signed"
+    return {"status": "challenge_signed", "response": response}
+
+def _sign_challenge(challenge, csr):
+    import hashlib
+    return hashlib.sha256((challenge + csr).encode()).hexdigest()
+
+def verify_enrollment(device_id, server_response):
+    session = _handshake_sessions.get(device_id)
+    if not session:
+        return {"error": "no_handshake_session"}
+    if server_response.get("status") == "enrolled":
+        session["session_token"] = server_response.get("session_token")
+        session["device_cert"] = server_response.get("device_cert")
+        session["state"] = "enrolled"
+        store_credential(f"mdm_session_{device_id}", session["session_token"])
+        return {"status": "enrolled", "session_token": session["session_token"]}
+    return {"status": "enrollment_failed", "reason": server_response.get("reason")}
+
+def get_handshake_state(device_id):
+    session = _handshake_sessions.get(device_id)
+    if not session:
+        return {"state": "unknown"}
+    return {"device_id": device_id, "state": session["state"], "has_token": bool(session.get("session_token"))}
+
+def revoke_session(device_id):
+    session = _handshake_sessions.get(device_id)
+    if session:
+        session["session_token"] = None
+        session["state"] = "revoked"
+        _credentials[f"mdm_session_{device_id}"] = None
+        _rewrite_cred_file()
+        return {"status": "revoked"}
+    return {"status": "not_found"}
+
+def _rewrite_cred_file():
+    with open(CRED_FILE, "w") as f:
+        for k, v in _credentials.items():
+            f.write(KEYCHAIN_ID + "=" + k + ":" + (v if v is not None else "null") + "\n")

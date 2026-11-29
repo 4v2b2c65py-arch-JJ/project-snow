@@ -1,0 +1,3 @@
+# flow of energy
+def flow(amount):
+    return "flow:" + str(amount)

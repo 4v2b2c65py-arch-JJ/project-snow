@@ -1,0 +1,3 @@
+# debug
+def log(msg):
+    print("DEBUG:", msg)

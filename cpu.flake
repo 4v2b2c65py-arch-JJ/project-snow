@@ -1,0 +1,3 @@
+# cpu clock adjustments
+def adjust(mhz):
+    return "cpu:" + str(mhz) + "MHz"

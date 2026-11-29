@@ -1,0 +1,6 @@
+# return matching sha = and decode into tx readable christmas code
+import hashlib
+def sha(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+def decode_tx(h):
+    return "tx:" + h[:8]

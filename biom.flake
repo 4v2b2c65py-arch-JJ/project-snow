@@ -1,0 +1,4 @@
+# biom.set.temp
+def set_temp(env, temp):
+    env["temp"] = temp
+    return env

@@ -1,0 +1,3 @@
+# frequency external match internal
+def match(ext, intl):
+    return ext == intl

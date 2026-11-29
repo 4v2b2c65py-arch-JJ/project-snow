@@ -1,0 +1,15 @@
+# local model mcp (model context protocol) for agent autonomy
+_mcp = {"connected": False, "model": "local"}
+
+def connect_local_model(model="local"):
+    _mcp["connected"] = True
+    _mcp["model"] = model
+    return {"mcp": "connected", "model": model}
+
+def mcp_status():
+    return dict(_mcp)
+
+def infer(prompt):
+    if not _mcp["connected"]:
+        return {"error": "mcp_not_connected"}
+    return {"model": _mcp["model"], "prompt": prompt, "output": "local:" + prompt}

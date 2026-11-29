@@ -1,0 +1,32 @@
+# colour code for signals
+# green=matrix  blue=energy  red=inactive  purple=grapes
+# yellow/orange=hardware access (screen, camera, touch)
+
+SIGNAL_COLOURS = {
+    "matrix": "green",
+    "energy": "blue",
+    "inactive": "red",
+    "grapes": "purple",
+    "screen": "yellow",
+    "camera": "orange",
+    "touch": "orange",
+}
+
+HARDWARE_SIGNALS = {"screen", "camera", "touch"}
+
+def colour_for(signal):
+    return SIGNAL_COLOURS.get(signal, "red")
+
+def is_hardware(signal):
+    return signal in HARDWARE_SIGNALS
+
+def activate(signal, displacement):
+    # trick: activate red (inactive) by displacing it with another colour
+    if colour_for(signal) == "red":
+        if displacement not in SIGNAL_COLOURS.values():
+            return {"signal": signal, "activated": False, "reason": "no_colour"}
+        return {"signal": signal, "activated": True, "displaced_by": displacement}
+    return {"signal": signal, "activated": True, "colour": colour_for(signal)}
+
+def status(signal):
+    return {"signal": signal, "colour": colour_for(signal), "hardware": is_hardware(signal)}

@@ -1,0 +1,3 @@
+# phone app control (stub)
+def openapp(name):
+    return "phone:opened:" + name

@@ -1,0 +1,3 @@
+# determine which are ripped or open
+def determine(state):
+    return "ripped" if state == "ripped" else "open"

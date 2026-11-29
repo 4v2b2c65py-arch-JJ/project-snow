@@ -1,0 +1,3 @@
+# esim write
+def write(profile):
+    return "esim:" + profile

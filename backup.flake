@@ -1,0 +1,26 @@
+# save blob as backup under service protection
+import os
+import json
+import hashlib
+
+PROTECT_DIR = "/Users/jjmarte/Documents/menos/christmas_code/service_protection"
+
+def _ensure_dir():
+    os.makedirs(PROTECT_DIR, exist_ok=True)
+
+def save_blob(name, data):
+    _ensure_dir()
+    blob = data if isinstance(data, str) else json.dumps(data)
+    path = os.path.join(PROTECT_DIR, name + ".blob")
+    with open(path, "w") as f:
+        f.write(blob)
+    return {"backup": name, "path": path, "sha": hashlib.sha256(blob.encode()).hexdigest()[:8], "protected": True}
+
+def list_backups():
+    _ensure_dir()
+    return sorted(os.listdir(PROTECT_DIR))
+
+def load_blob(name):
+    path = os.path.join(PROTECT_DIR, name + ".blob")
+    with open(path) as f:
+        return f.read()

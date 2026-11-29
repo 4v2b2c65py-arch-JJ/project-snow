@@ -1,0 +1,4 @@
+# set syntax install missing txt requirements into code
+def load_missing(path):
+    with open(path) as f:
+        return f.read()

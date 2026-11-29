@@ -1,0 +1,16 @@
+# modify live device settings
+def modify(setting, value):
+    return f"modified {setting}={value}"
+
+_app_modifiers = {}
+
+def add_app_modifier(app, setting, value):
+    _app_modifiers.setdefault(app, {})[setting] = value
+    return f"modifier_added:{app}:{setting}={value}"
+
+def get_app_modifiers(app):
+    return dict(_app_modifiers.get(app, {}))
+
+def apply_app_modifiers(app):
+    mods = _app_modifiers.get(app, {})
+    return {f"{app}:{k}": v for k, v in mods.items()}

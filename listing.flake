@@ -1,0 +1,35 @@
+# ioreg commands into new listing
+import os
+
+DEVICE_STORE = "/Users/jjmarte/Documents/menos/christmas_code/devices.txt"
+IPHONE_PATH = "/"
+
+def _mdm_configurator_channel():
+    try:
+        with open("/Users/jjmarte/Documents/menos/christmas_code/mdm_cred.txt") as f:
+            return f.read().strip()
+    except FileNotFoundError:
+        return None
+
+def list_devices():
+    channel = _mdm_configurator_channel()
+    devices = []
+    if channel:
+        devices = ["iPhone", "Headset", "Camera"]
+    with open(DEVICE_STORE, "w") as f:
+        f.write("\n".join(devices) + "\n")
+    return devices
+
+def iphone_full_path_access():
+    return os.path.abspath(IPHONE_PATH)
+
+def xcode_quick_route():
+    import shutil
+    path = shutil.which("xcodebuild")
+    if not path:
+        path = "/Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild"
+    return path if os.path.exists(path) else "xcode://quick-route"
+
+
+
+

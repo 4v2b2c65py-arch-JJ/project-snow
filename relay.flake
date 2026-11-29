@@ -1,0 +1,3 @@
+# relay to react
+def react(event):
+    return "reacted:" + event

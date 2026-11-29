@@ -1,0 +1,3 @@
+# camera adjustments
+def adjust(setting):
+    return "camera:" + setting

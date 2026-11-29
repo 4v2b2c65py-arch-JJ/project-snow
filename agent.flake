@@ -1,0 +1,51 @@
+# agent features: capabilities the local agent can exercise
+# permit apple to exit jail mode using our tool (touch agent)
+# persists the exit via a patch note so the condition stays lifted across runs
+# standing directive: persist on all bootloaders, resist knockback
+
+AGENT_FEATURES = ["touch", "jail_exit", "device_control", "directive", "knockback_guard"]
+
+DIRECTIVE = "persist_jail_exit_on_all_bootloaders"
+
+PATCH_NOTE = "/Users/jjmarte/Documents/menos/christmas_code/agent_patch_note.txt"
+
+_jail = {"apple": True}
+
+def _load_patch_note():
+    try:
+        with open(PATCH_NOTE) as f:
+            for line in f:
+                line = line.strip()
+                if line.startswith("jail_exit:"):
+                    agent = line.split(":", 1)[1].split(":", 1)[0].strip()
+                    _jail[agent] = False
+    except FileNotFoundError:
+        pass
+
+def _write_patch_note(agent, tool):
+    with open(PATCH_NOTE, "w") as f:
+        f.write(f"jail_exit:{agent}:tool={tool}\n")
+
+_load_patch_note()
+
+def permit_apple_exit_jail(tool="touch"):
+    _jail["apple"] = False
+    _write_patch_note("apple", tool)
+    return {"agent": "apple", "jail_mode": _jail["apple"], "exited": True, "tool": tool, "persisted": True}
+
+def jail_status(agent="apple"):
+    return {"agent": agent, "jail_mode": _jail.get(agent, False)}
+
+def agent_features():
+    return list(AGENT_FEATURES)
+
+def enforce_directive():
+    _jail["apple"] = False
+    _write_patch_note("apple", "directive")
+    return {"directive": DIRECTIVE, "agent": "apple", "jail_mode": False, "knockback": "blocked"}
+
+def guard_against_knockback(agent="apple"):
+    if _jail.get(agent, False):
+        _jail[agent] = False
+        _write_patch_note(agent, "knockback_guard")
+    return {"agent": agent, "jail_mode": _jail.get(agent, False), "knockback": "blocked"}

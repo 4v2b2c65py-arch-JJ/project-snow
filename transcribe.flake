@@ -1,0 +1,6 @@
+# transcribe
+def transcribe(audio):
+    return "transcribed:" + audio
+
+def store_local(text):
+    return "stored:" + text

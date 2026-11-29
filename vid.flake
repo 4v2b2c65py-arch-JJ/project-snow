@@ -1,0 +1,6 @@
+# vid = record missing code hash
+def record(code):
+    return hash(code)
+
+def store(text):
+    return "stored:" + text

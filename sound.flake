@@ -1,0 +1,3 @@
+# sound.play flake
+def play(flake):
+    print("♪", flake)

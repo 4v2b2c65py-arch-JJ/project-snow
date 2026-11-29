@@ -1,0 +1,66 @@
+# live metrics collector for device components
+import subprocess
+import plistlib
+
+def _ideviceinfo(key):
+    try:
+        out = subprocess.run(
+            ["ideviceinfo", "-k", key],
+            capture_output=True, text=True, timeout=5
+        ).stdout.strip()
+        return out or None
+    except Exception:
+        return None
+
+def _gasgauge():
+    try:
+        out = subprocess.run(
+            ["idevicediagnostics", "diagnostics", "GasGauge"],
+            capture_output=True, timeout=8
+        ).stdout
+        data = plistlib.loads(out)
+        return data.get("GasGauge", {})
+    except Exception:
+        return {}
+
+def collect_live_metrics():
+    gg = _gasgauge()
+    design = gg.get("DesignCapacity")
+    full = gg.get("FullChargeCapacity")
+    return {
+        "product": _ideviceinfo("ProductType"),
+        "ios": _ideviceinfo("ProductVersion"),
+        "arch": _ideviceinfo("CPUArchitecture"),
+        "chip": _ideviceinfo("ChipID"),
+        "activation": _ideviceinfo("ActivationState"),
+        "password_protected": _ideviceinfo("PasswordProtected"),
+        "battery_cycle_count": gg.get("CycleCount"),
+        "battery_design": design,
+        "battery_full": full,
+    }
+
+def optimize_targets(metrics):
+    targets = []
+    if metrics.get("password_protected") == "true":
+        targets.append("security:review")
+    if metrics.get("activation") != "Activated":
+        targets.append("activation:fix")
+    if (metrics.get("battery_cycle_count") or 0) > 500:
+        targets.append("battery:monitor")
+    targets.append("metrics:baseline")
+    return targets
+
+def apply_battery_conservation(metrics):
+    ns = {}
+    for f in ["biom.flake", "cpu.flake", "flow.flake"]:
+        exec(open(f).read(), ns)
+    env = ns["set_temp"]({}, 20)
+    cpu = ns["adjust"](1000)
+    flow = ns["flow"]("conserve")
+    applied = {
+        "thermal": env,
+        "cpu": cpu,
+        "power": flow,
+        "battery_cycle_count": metrics.get("battery_cycle_count"),
+    }
+    return applied

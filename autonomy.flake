@@ -1,0 +1,18 @@
+# agent autonomy: act independently via local model mcp, persist decisions as backups
+import os
+
+DIR = "/Users/jjmarte/Documents/menos/christmas_code"
+_ns = {}
+exec(open(os.path.join(DIR, "local_model.flake")).read(), _ns)
+exec(open(os.path.join(DIR, "backup.flake")).read(), _ns)
+
+def connect(model="local"):
+    return _ns["connect_local_model"](model)
+
+def decide(prompt):
+    out = _ns["infer"](prompt)
+    _ns["save_blob"]("autonomy_decision", out)
+    return {"autonomy": "active", "decision": out, "backup": "autonomy_decision"}
+
+def status():
+    return {"mcp": _ns["mcp_status"](), "autonomy": "active", "backups": _ns["list_backups"]()}

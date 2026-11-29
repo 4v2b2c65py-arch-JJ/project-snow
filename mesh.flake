@@ -1,0 +1,14 @@
+# mesh network service activation
+_mesh = {"active": False, "nodes": []}
+
+def activate_mesh(nodes=None):
+    _mesh["active"] = True
+    _mesh["nodes"] = list(nodes or [])
+    return {"mesh": "active", "nodes": _mesh["nodes"]}
+
+def add_node(node):
+    _mesh["nodes"].append(node)
+    return {"mesh": "active", "added": node, "nodes": list(_mesh["nodes"])}
+
+def mesh_status():
+    return dict(_mesh)

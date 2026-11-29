@@ -1,0 +1,3 @@
+# full touch agent
+def touch(x,y):
+    return f"touch:{x},{y}"

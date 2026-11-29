@@ -1,0 +1,3 @@
+# expand eprom write
+def write(addr, val):
+    return f"eprom[{addr}]={val}"

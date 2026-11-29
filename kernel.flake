@@ -1,0 +1,3 @@
+# detect deep to low kernel details via usb
+def details():
+    return "kernel:deep->low"

@@ -1,0 +1,3 @@
+# local ai controller
+def control(cmd):
+    return "ai:" + cmd

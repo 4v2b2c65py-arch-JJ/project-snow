@@ -1,0 +1,10 @@
+# christmas code: betle = blassed in chaprons
+def betle(snow, flakes):
+    return " ".join(flake for flake in flakes if flake in snow)
+
+if __name__ == "__main__":
+    print(betle("white white white", ["white", "cold", "white"]))
+    print("thanks")
+
+def ok():
+    return True

@@ -1,0 +1,3 @@
+# system krnls
+def wire(module):
+    return "wired:" + module

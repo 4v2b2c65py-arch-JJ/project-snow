@@ -1,0 +1,14 @@
+# figure out the architecture
+arch = "arm64"
+
+# multi-use arm support
+ARM_ARCHES = ["arm64", "arm64e", "armv7", "armv7s", "armv6"]
+
+def supports_arm(target):
+    return target in ARM_ARCHES
+
+def resolve_arch(arch_name):
+    return arch_name if arch_name in ARM_ARCHES else "unsupported"
+
+def multi_arch_payload(targets):
+    return {t: ("arm" if supports_arm(t) else "skip") for t in targets}

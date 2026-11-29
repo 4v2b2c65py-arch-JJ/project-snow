@@ -1,0 +1,24 @@
+# Python virtual environment
+.venv/
+venv/
+env/
+
+# Python caches
+__pycache__/
+*.pyc
+*.pyo
+
+# Secrets / auth drops (NEVER commit)
+mdm_cred.txt
+*.cred
+*.secret
+.env
+.env.*
+
+# Runtime state / generated files
+agent_patch_note.txt
+service_protection/
+missing.txt
+
+# OS
+.DS_Store

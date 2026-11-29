@@ -1,0 +1,3 @@
+# SLY Or SAD
+def sly_or_sad(x):
+    return "sly" if x else "sad"

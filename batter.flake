@@ -1,0 +1,3 @@
+# batter can rest for cake
+def rest(batter):
+    return batter + " rested"

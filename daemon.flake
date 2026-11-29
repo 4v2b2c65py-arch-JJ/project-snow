@@ -1,0 +1,59 @@
+# do not disturb + daemon control (stub)
+# disable interruptions from interpreters, manage daemon persistence via pid
+
+import os
+import signal
+
+_daemons = {}
+_removed = {}
+_dnd = {"enabled": False}
+
+def set_dnd(enabled):
+    _dnd["enabled"] = bool(enabled)
+    return "dnd:" + ("on" if _dnd["enabled"] else "off")
+
+def dnd_status():
+    return dict(_dnd)
+
+def register_daemon(name, pid):
+    _daemons[name] = {"pid": pid, "persistence": True}
+    return f"daemon_registered:{name}:{pid}"
+
+def disable_persistence(name):
+    d = _daemons.get(name)
+    if not d:
+        return {"error": "no_daemon"}
+    d["persistence"] = False
+    return {"daemon": name, "persistence": False, "pid": d["pid"]}
+
+def enable_persistence(name):
+    d = _daemons.get(name)
+    if not d:
+        return {"error": "no_daemon"}
+    d["persistence"] = True
+    return {"daemon": name, "persistence": True, "pid": d["pid"]}
+
+def remove_daemon(name):
+    d = _daemons.pop(name, None)
+    if not d:
+        return {"error": "no_daemon"}
+    try:
+        os.kill(d["pid"], signal.SIGTERM)
+        killed = True
+    except (ProcessLookupError, PermissionError):
+        killed = False
+    _removed[name] = {"pid": d["pid"], "persistence": d["persistence"], "killed": killed}
+    return {"daemon": name, "removed": True, "pid": d["pid"], "killed": killed}
+
+def reenable_daemon(name, pid=None):
+    if name in _removed:
+        prev = _removed.pop(name)
+        pid = pid or prev["pid"]
+    _daemons[name] = {"pid": pid, "persistence": True}
+    return f"daemon_reenabled:{name}:{pid}"
+
+def list_removed():
+    return {k: dict(v) for k, v in _removed.items()}
+
+def list_daemons():
+    return {k: dict(v) for k, v in _daemons.items()}

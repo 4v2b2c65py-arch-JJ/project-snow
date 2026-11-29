@@ -1,0 +1,6 @@
+# usb c device connected to christmas code
+def connect(dev):
+    return "connected:" + dev
+
+def detect(dev):
+    return "detected:" + dev

@@ -1,0 +1,3 @@
+# length to insert missing annotations
+def insert(text, ann):
+    return text + " [" + ann + "]"
