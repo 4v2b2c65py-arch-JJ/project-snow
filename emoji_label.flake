@@ -1,0 +1,52 @@
+# emoji label: read the mac device emoji store and label per the colour algo
+# uses python (plistlib), not a shortcut; full system paths kept intact
+import plistlib
+
+EMOJI_STORE_PATH = "/System/Library/PrivateFrameworks/TextInput.framework/Versions/A/Resources/emojiBuckets.plist"
+
+# algo colour vocabulary (from colour.flake):
+# matrix=green  energy=blue  inactive=red  grapes=purple  hardware=yellow/orange
+BUCKET_TO_ALGO = {
+    "PositiveEmoji": "energy",
+    "FeelEmoji": "grapes",
+    "LowEnergyEmoji": "inactive",
+    "SadEmoji": "inactive",
+    "AngerEmoji": "hardware",
+    "AnxietyEmoji": "hardware",
+    "ConfusedEmoji": "matrix",
+}
+
+LABEL_COLOUR = {
+    "matrix": "green",
+    "energy": "blue",
+    "inactive": "red",
+    "grapes": "purple",
+    "hardware": "orange",
+}
+
+def emoji_store_path():
+    return EMOJI_STORE_PATH
+
+def load_emoji_store():
+    with open(EMOJI_STORE_PATH, "rb") as f:
+        return plistlib.load(f)
+
+def label_emoji(emoji, store=None):
+    store = store if store is not None else load_emoji_store()
+    bucket = store.get(emoji)
+    if bucket is None:
+        return {"emoji": emoji, "label": None, "bucket": None, "colour": None}
+    label = BUCKET_TO_ALGO.get(bucket, "matrix")
+    return {"emoji": emoji, "bucket": bucket, "label": label, "colour": LABEL_COLOUR[label]}
+
+def label_all(store=None):
+    store = store if store is not None else load_emoji_store()
+    return {emoji: label_emoji(emoji, store) for emoji in store}
+
+def algo_summary(store=None):
+    store = store if store is not None else load_emoji_store()
+    counts = {}
+    for emoji in store:
+        lab = label_emoji(emoji, store)["label"]
+        counts[lab] = counts.get(lab, 0) + 1
+    return counts
