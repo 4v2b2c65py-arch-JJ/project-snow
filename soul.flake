@@ -1,0 +1,14 @@
+# soul: colour array, beats hz, beat spectrum, electron black hole light path
+SOUL_COLOUR_ARRAY = ["🩷", "❤️", "🧡", "💛", "💚", "🩵", "💙", "💜", "🖤", "🩶", "🤍", "🤎"]
+
+def soul_colours():
+    return list(SOUL_COLOUR_ARRAY)
+
+def beats_hz(hz):
+    return {"soul": "beats", "hz": hz}
+
+def beat_spectrum(beats):
+    return {"soul": "beat", "spectrum": list(beats)}
+
+def light_the_path(cmd="electron"):
+    return {"electron": "black hole", "cmd": cmd, "light": "path"}
