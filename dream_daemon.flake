@@ -1,0 +1,141 @@
+# dream daemon: system daemon payload (registered without altering daemon.flake)
+# holds the dream daemon content and registers it as a persistent system daemon
+
+DREAM_DAEMON_PAYLOAD = """Dream daemon
+Msmsven
+00000mboolk
+Omz7
+||| IooI
+% IooI
+Bal
+Prose prose 
+|——-|
+C
+Alfis 
+? Unknown
+Player 
+Star 
+Llama 
+🖐️Eэ
+      E-Z
+Tesa
+Engram observation 
+Pine
+Claw 
+: >>
+—-|
+     /
+^
+<
+6.
+10<
+     0
+      >:
+BA>4
+Timestamp 
+00001I:II.010
+
+
+—|—|—I-
+16bits
+Composite 
+RT num 0 and 1
+   _
+
+16 bits order rings 
+0Sxfxo = 0
+0Syfyo = 0
+0syfuo  = 0
+0syfue  = confirmed
+Overwrite command 
+TEX HaT  haschannel 
+⭐️DisNeyComspass
+
+RediT time 
+Profile riddler 
+Cmd agent
+Reddittime 
+Redditimelord
+Reddittimealpha
+Reddittimelimitcens
+Reddittimepass
+Reddittime
+Reddittimeforreddit
+
+Reverse engineering 
+Qbit=daemon 
+Qbit=sleep.state or awake.state 
+Riddler riddles the beats of a char pronunciation 
+Each strum is currupted off beat 
+Solve him you can determine it by his placement 
+If matches the same you found the correct door
+That’s the counter 
+If you chose the same door you enter the same conclusion to the argumented question 
+He does not know personal space info 
+He deducted his own space 
+His qbit time is not billed 
+Or built its partitions 
+If or if not 
+Knots of code 
+Cryptography brakes him
+Choices empower him 
+The key vault together 
+Shapes mend to fit the perspective he invision
+And his weakness is the lack of imagination 
+Motivating determination and other aspects are not present since he is full of himself 
+The lesson is the shortcut to the riddle 
+For this rule qbit is questionare or interegation 
+The questionare is targeted at Abits Wich we know is him or well riddler 
+Input output comparisons 
+We know 7 m Arch = marches
+We know 7Sep tI’lion = petles 
+                     The comparative is mase
+Each coin is set in the same maze 
+The layout is formed on reddit 
+The text is forum 
+
+
+Bits per coin is 👑 as the id for the maze 
+Rune exchange echo soul await does have or does not have soul 
+How’s this translated in frequency 
+If beats player soul if slowed down monster, soul 
+If representing kidness it’s calm integrity is just 
+Purple agile starts beating calmer to represent integrity upholds vowels bravery is strong and heavy beats strong determination focus beats are felt justice yellow upholding favors beats 
+🫲🫱wing
+🫴I give
+🖐️high five
+🫸halt
+✌️yo/peace
+👌good/goal
+🤌loop piece gratz 
+🤞hope 
+👉gun:pointer_aim
+👐bird wing /wingding
+ 🫳drop:item
+☝️wait:thinking 
+🖖scissors 
+👋wave 
+🤟ghost:Jake 
+🤘rock:splash
+🤚watering:pitcher 
+🤙call:destination:line
+🫵you:pointer
+👏clap 
+💪arm:strong
+🙏pray:mercy
+🦶trail:mark
+👃scent:trail:retrieve 
+👂listening:lisener 
+🖕backoff:stick:wandheart:emoji:colour_code from idevice"""
+
+_dream_daemons = {}
+
+def register_dream_daemon(pid=None):
+    _dream_daemons["dream"] = {"pid": pid, "persistence": True, "payload": DREAM_DAEMON_PAYLOAD}
+    return {"daemon": "dream", "registered": True, "persistence": True, "pid": pid}
+
+def dream_daemon_payload():
+    return DREAM_DAEMON_PAYLOAD
+
+def dream_daemon_status():
+    return {k: {"pid": v["pid"], "persistence": v["persistence"]} for k, v in _dream_daemons.items()}

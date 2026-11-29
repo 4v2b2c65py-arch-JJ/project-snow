@@ -13,6 +13,7 @@
     "colour.flake",
     "cpu.flake",
     "debug.flake",
+    "dream_daemon.flake",
     "envoloper.flake",
     "eprom.flake",
     "esim.flake",
