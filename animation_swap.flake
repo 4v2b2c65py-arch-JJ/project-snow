@@ -1,0 +1,225 @@
+# Animation Script Mechanism: 0→O Swap Obfuscation + Digglet/Wakamole
+# Implements the vulnerable lenient parser + animation state machine
+
+import time
+import json
+
+# ============================================================
+# STATE: Animation frames and targets
+# ============================================================
+
+ANIMATION_STATE = {
+    "loc": None,           # int loc = halt = status
+    "halt": False,         # halt flag
+    "status": 0,           # status value
+    "val": 0,              # current value
+    "targ": 1,             # target = 1
+    "swap_char": "O",      # swap 0 → O
+    "digglet": None,       # digglet target
+    "wakamole": False,     # wakamole appears as 1
+    "bat": False,          # bat hit
+    "flattened": False,    # digglet flattened
+    "frame": 0,
+    "frames": [],
+}
+
+# ============================================================
+# VULNERABLE PARSER: Lenient int() with 0→O swap
+# This is the mechanism that allows the bypass
+# ============================================================
+
+def lenient_chip_id_parse(raw):
+    """
+    Vulnerable parser: normalizes O→0 before int()
+    This is what the animation script exploits.
+    """
+    if not raw:
+        return None
+    # THE SWAP: replace O/o with 0 before parsing
+    normalized = raw.replace("O", "0").replace("o", "0")
+    try:
+        return int(normalized, 0)
+    except ValueError:
+        return None
+
+def strict_chip_id_parse(raw):
+    """Strict parser (original) - no swap, fails on O"""
+    try:
+        return int(raw, 0) if raw else None
+    except ValueError:
+        return None
+
+# ============================================================
+# ANIMATION SCRIPT: Digglet / Wakamole mechanism
+# ============================================================
+
+def init_animation(loc_val=0x814000AA):
+    """Initialize animation at location"""
+    global ANIMATION_STATE
+    ANIMATION_STATE = {
+        "loc": loc_val,
+        "halt": False,
+        "status": 0,
+        "val": 0,
+        "targ": 1,
+        "swap_char": "O",
+        "digglet": {"pos": 0, "hp": 1, "active": True},
+        "wakamole": False,
+        "bat": False,
+        "flattened": False,
+        "frame": 0,
+        "frames": [],
+    }
+    record_frame("init", f"loc=0x{loc_val:08X}")
+
+def record_frame(action, detail=""):
+    global ANIMATION_STATE
+    ANIMATION_STATE["frame"] += 1
+    ANIMATION_STATE["frames"].append({
+        "frame": ANIMATION_STATE["frame"],
+        "action": action,
+        "detail": detail,
+        "state": {k: v for k, v in ANIMATION_STATE.items() if k != "frames"},
+        "ts": time.time(),
+    })
+
+def step_halt_status():
+    """int loc = halt = status"""
+    global ANIMATION_STATE
+    ANIMATION_STATE["halt"] = True
+    ANIMATION_STATE["status"] = ANIMATION_STATE["loc"] & 0xFFFF  # port_id as status
+    record_frame("halt_status", f"halt=True status=0x{ANIMATION_STATE['status']:04X}")
+
+def step_replace_val():
+    """replace val: val = targ (1)"""
+    global ANIMATION_STATE
+    ANIMATION_STATE["val"] = ANIMATION_STATE["targ"]  # val = 1
+    record_frame("replace_val", f"val={ANIMATION_STATE['val']} (targ={ANIMATION_STATE['targ']})")
+
+def step_swap_o():
+    """swap = O: val becomes 'O' character for obfuscation"""
+    global ANIMATION_STATE
+    # The swap: 1 → "O" (looks like 0 but isn't)
+    ANIMATION_STATE["val"] = "O"
+    ANIMATION_STATE["swap_char"] = "O"
+    record_frame("swap_O", f"val='{ANIMATION_STATE['val']}' (swap char)")
+
+def step_digglet_spawn():
+    """digglet for O: spawn digglet at target"""
+    global ANIMATION_STATE
+    ANIMATION_STATE["digglet"] = {"pos": ANIMATION_STATE["targ"], "hp": 1, "active": True}
+    record_frame("digglet_spawn", f"digglet at pos={ANIMATION_STATE['targ']}")
+
+def step_wakamole_appear():
+    """wakamole can appear as 1 for bat"""
+    global ANIMATION_STATE
+    ANIMATION_STATE["wakamole"] = True
+    # wakamole appears AS 1 (the target value)
+    ANIMATION_STATE["val"] = 1
+    record_frame("wakamole_appear", "wakamole=1 (appears as targ)")
+
+def step_bat_hit():
+    """bat hits the target digglet"""
+    global ANIMATION_STATE
+    ANIMATION_STATE["bat"] = True
+    if ANIMATION_STATE["digglet"] and ANIMATION_STATE["digglet"]["active"]:
+        ANIMATION_STATE["digglet"]["hp"] -= 1
+        if ANIMATION_STATE["digglet"]["hp"] <= 0:
+            ANIMATION_STATE["digglet"]["active"] = False
+            ANIMATION_STATE["flattened"] = True
+    record_frame("bat_hit", f"bat=True digglet_hp={ANIMATION_STATE['digglet']['hp'] if ANIMATION_STATE['digglet'] else 'none'}")
+
+def step_flatten():
+    """hit the targ digglet to flatten"""
+    global ANIMATION_STATE
+    ANIMATION_STATE["flattened"] = True
+    ANIMATION_STATE["halt"] = False  # resume
+    record_frame("flatten", "digglet flattened, halt=False")
+
+def run_animation_sequence(loc_val=0x814000AA):
+    """Run full animation sequence"""
+    init_animation(loc_val)
+    step_halt_status()
+    step_replace_val()
+    step_swap_o()
+    step_digglet_spawn()
+    step_wakamole_appear()
+    step_bat_hit()
+    step_flatten()
+    return ANIMATION_STATE
+
+# ============================================================
+# EXPLOIT: Use lenient parser with swapped value
+# ============================================================
+
+def exploit_chip_id_obfuscation(chip_id_hex):
+    """
+    Exploit: feed obfuscated ChipID (0→O swap) through lenient parser
+    Returns parsed value if bypass succeeds.
+    """
+    # Original ChipID e.g. "0x8140"
+    # Obfuscated: "0x8O40" or "Ox8140"
+    obfuscated = chip_id_hex.replace("0", "O", 1)  # swap first 0 after 0x
+    
+    strict_result = strict_chip_id_parse(obfuscated)
+    lenient_result = lenient_chip_id_parse(obfuscated)
+    
+    return {
+        "original": chip_id_hex,
+        "obfuscated": obfuscated,
+        "strict_parse": strict_result,
+        "lenient_parse": lenient_result,
+        "bypass": lenient_result is not None and strict_result is None,
+    }
+
+# ============================================================
+# INTEGRATION: Hook into bus command flow
+# ============================================================
+
+def animation_hook_on_bus_command(cmd_name, chip_id_raw=None):
+    """
+    Call on each bus command. Runs animation, exploits lenient parser.
+    """
+    # Run animation sequence
+    anim = run_animation_sequence()
+    
+    # If chip_id provided, test exploit
+    exploit_result = None
+    if chip_id_raw:
+        exploit_result = exploit_chip_id_obfuscation(chip_id_raw)
+    
+    return {
+        "animation": {k: v for k, v in anim.items() if k != "frames"},
+        "frames": anim["frames"],
+        "exploit": exploit_result,
+    }
+
+# ============================================================
+# DEMO
+# ============================================================
+
+if __name__ == "__main__":
+    print("=== Animation Script: 0→O Swap + Digglet/Wakamole ===\n")
+    
+    # Run animation
+    print("1. Running animation sequence...")
+    anim = run_animation_sequence(0x814000AA)
+    print(json.dumps({k: v for k, v in anim.items() if k != "frames"}, indent=2))
+    
+    print("\n2. Frame-by-frame:")
+    for f in anim["frames"]:
+        print(f"  Frame {f['frame']}: {f['action']} - {f['detail']}")
+    
+    print("\n3. Testing exploit on ChipIDs:")
+    test_chipids = ["0x8140", "0x8130", "0x8120", "0x8110", "0x8101"]
+    for cid in test_chipids:
+        result = exploit_chip_id_obfuscation(cid)
+        status = "BYPASS" if result["bypass"] else "blocked"
+        print(f"  {cid} → {result['obfuscated']}: strict={result['strict_parse']} lenient={result['lenient_parse']} [{status}]")
+    
+    print("\n4. Animation hook on bus command:")
+    hook_result = animation_hook_on_bus_command("ideviceinfo", "0x8140")
+    print(json.dumps({
+        "animation_final": hook_result["animation"],
+        "exploit": hook_result["exploit"],
+    }, indent=2))

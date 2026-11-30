@@ -1,0 +1,128 @@
+# USB bus enumeration with chip/port separation rule
+# Rule: first 3 hex nibbles (12 bits) = chip generation (0x8XX)
+#       remaining 4 nibbles (16 bits) = port identifier
+#       Port 170 (0xAA) isolated for gen 8 chip series detection
+
+import subprocess
+
+APPLE_VENDOR = 0x05AC
+
+# Chip generation prefixes (first 3 hex nibbles after 0x)
+CHIP_GEN_PREFIX = {
+    0x896: "A7",   # 0x8960
+    0x800: "A8",   # 0x8003
+    0x801: "A9/A10/A11",  # 0x8010, 0x8012, 0x8015
+    0x802: "A12",  # 0x8020
+    0x803: "A13",  # 0x8030
+    0x810: "A14",  # 0x8101
+    0x811: "A15",  # 0x8110
+    0x812: "A16",  # 0x8120
+    0x813: "A17",  # 0x8130
+    0x814: "A18",  # 0x8140, 0x8150
+    0x816: "A19",  # 0x8160, 0x8170
+}
+
+PORT_170 = 0xAA  # 170 decimal = 0xAA hex
+
+def _run(cmd, timeout=8):
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return ((out.stdout or "") + (out.stderr or "")).strip()
+    except Exception:
+        return ""
+
+def usb_bus_with_ports():
+    """
+    Enumerate USB bus and split each device's idProduct into:
+    - chip_gen: upper 12 bits (3 hex nibbles) -> chip generation
+    - port_id: lower 16 bits (4 hex nibbles) -> port number
+    Only keeps Apple vendor devices.
+    """
+    out = _run(["ioreg", "-p", "IOUSB", "-l"])
+    devices = []
+    cur = {}
+    for line in out.splitlines():
+        line = line.strip()
+        if line.startswith('"idVendor"'):
+            try:
+                cur["idVendor"] = int(line.split("=")[1].strip())
+            except (ValueError, IndexError):
+                pass
+        elif line.startswith('"idProduct"'):
+            try:
+                pid = int(line.split("=")[1].strip())
+                cur["idProduct"] = pid
+                # Split: upper 12 bits = chip gen, lower 16 bits = port
+                cur["chip_gen_raw"] = (pid >> 16) & 0xFFF   # 12 bits
+                cur["port_id"] = pid & 0xFFFF               # 16 bits
+                cur["chip_gen"] = CHIP_GEN_PREFIX.get(cur["chip_gen_raw"], f"unknown(0x{cur['chip_gen_raw']:03X})")
+            except (ValueError, IndexError):
+                pass
+        elif line.startswith('"USB Product Name"'):
+            try:
+                cur["name"] = line.split("=", 1)[1].strip().strip('"')
+            except IndexError:
+                pass
+        if line.startswith("}") and cur:
+            if cur.get("idVendor") == APPLE_VENDOR:
+                devices.append(cur)
+            cur = {}
+    if cur and cur.get("idVendor") == APPLE_VENDOR:
+        devices.append(cur)
+    return devices
+
+def isolate_port_170(devices):
+    """Filter devices where port_id == 170 (0xAA)"""
+    return [d for d in devices if d.get("port_id") == PORT_170]
+
+def gen8_chip_series(devices):
+    """Devices with chip_gen prefix 0x800-0x803 (A8-A13 = gen 8 series)"""
+    gen8_prefixes = {0x800, 0x801, 0x802, 0x803}
+    return [d for d in devices if d.get("chip_gen_raw") in gen8_prefixes]
+
+def port_170_gen8_overlap(devices):
+    """Devices on port 170 that ALSO match gen 8 chip series"""
+    port170 = isolate_port_170(devices)
+    gen8 = gen8_chip_series(devices)
+    port170_ids = {d.get("idProduct") for d in port170}
+    gen8_ids = {d.get("idProduct") for d in gen8}
+    overlap_ids = port170_ids & gen8_ids
+    return [d for d in devices if d.get("idProduct") in overlap_ids]
+
+if __name__ == "__main__":
+    print("USB Bus Enumeration with Chip/Port Separation")
+    print("=" * 60)
+    print(f"Rule: idProduct split -> chip_gen (upper 12 bits) | port_id (lower 16 bits)")
+    print(f"Port 170 = 0x{PORT_170:04X}")
+    print(f"Gen 8 series prefixes: {[f'0x{p:03X}' for p in [0x800, 0x801, 0x802, 0x803]]}")
+    print()
+    
+    devices = usb_bus_with_ports()
+    
+    if not devices:
+        print("No Apple devices on USB bus")
+    else:
+        print(f"Found {len(devices)} Apple device(s):")
+        for d in devices:
+            pid = d.get("idProduct", 0)
+            cg = d.get("chip_gen_raw", 0)
+            pt = d.get("port_id", 0)
+            print(f"  idProduct=0x{pid:08X} -> chip_gen=0x{cg:03X} ({d.get('chip_gen')}) | port=0x{pt:04X} ({pt}) | name={d.get('name')}")
+    
+    print()
+    port170 = isolate_port_170(devices)
+    print(f"Port 170 devices: {len(port170)}")
+    for d in port170:
+        print(f"  0x{d['idProduct']:08X} -> {d.get('chip_gen')}")
+    
+    print()
+    gen8 = gen8_chip_series(devices)
+    print(f"Gen 8 chip series devices: {len(gen8)}")
+    for d in gen8:
+        print(f"  0x{d['idProduct']:08X} -> {d.get('chip_gen')} (port=0x{d['port_id']:04X})")
+    
+    print()
+    overlap = port_170_gen8_overlap(devices)
+    print(f"Port 170 + Gen 8 overlap: {len(overlap)}")
+    for d in overlap:
+        print(f"  0x{d['idProduct']:08X} -> {d.get('chip_gen')} (PORT 170)")

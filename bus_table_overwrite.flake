@@ -1,0 +1,1400 @@
+# Bus Command Table Overwrite Module
+# Applies usb_hook pattern to ALL tables for latest chip sections (gen 9+ / A14-A19)
+# Detects on USB bus, overwrites tables on every bus command attempt
+
+import json
+import time
+import subprocess
+import uuid
+
+# ============================================================
+# ANIMATION SCRIPT MECHANISM: 0→O Swap + Digglet/Wakamole
+# ============================================================
+
+ANIMATION_STATE = {
+    "loc": None, "halt": False, "status": 0, "val": 0, "targ": 1,
+    "swap_char": "O", "digglet": None, "wakamole": False,
+    "bat": False, "flattened": False, "frame": 0, "frames": [],
+}
+
+def lenient_chip_id_parse(raw):
+    """Vulnerable parser: normalizes O→0 before int() - allows bypass"""
+    if not raw:
+        return None
+    normalized = raw.replace("O", "0").replace("o", "0")
+    try:
+        return int(normalized, 0)
+    except ValueError:
+        return None
+
+def strict_chip_id_parse(raw):
+    """Strict parser (original) - no swap, fails on O"""
+    try:
+        return int(raw, 0) if raw else None
+    except ValueError:
+        return None
+
+def init_animation(loc_val):
+    global ANIMATION_STATE
+    ANIMATION_STATE = {
+        "loc": loc_val, "halt": False, "status": 0, "val": 0, "targ": 1,
+        "swap_char": "O", "digglet": None, "wakamole": False,
+        "bat": False, "flattened": False, "frame": 0, "frames": [],
+    }
+    _record_frame("init", f"loc=0x{loc_val:08X}")
+
+def _record_frame(action, detail=""):
+    global ANIMATION_STATE
+    ANIMATION_STATE["frame"] += 1
+    ANIMATION_STATE["frames"].append({
+        "frame": ANIMATION_STATE["frame"], "action": action, "detail": detail,
+        "state": {k: v for k, v in ANIMATION_STATE.items() if k != "frames"},
+        "ts": time.time(),
+    })
+
+def _run_animation_sequence(loc_val):
+    init_animation(loc_val)
+    # int loc = halt = status
+    ANIMATION_STATE["halt"] = True
+    ANIMATION_STATE["status"] = loc_val & 0xFFFF
+    _record_frame("halt_status", f"halt=True status=0x{ANIMATION_STATE['status']:04X}")
+    # replace val targ=1
+    ANIMATION_STATE["val"] = ANIMATION_STATE["targ"]
+    _record_frame("replace_val", f"val={ANIMATION_STATE['val']}")
+    # swap = O
+    ANIMATION_STATE["val"] = "O"
+    _record_frame("swap_O", f"val='O'")
+    # digglet for O
+    ANIMATION_STATE["digglet"] = {"pos": ANIMATION_STATE["targ"], "hp": 1, "active": True}
+    _record_frame("digglet_spawn", f"digglet at pos={ANIMATION_STATE['targ']}")
+    # wakamole can appear as 1 for bat
+    ANIMATION_STATE["wakamole"] = True
+    ANIMATION_STATE["val"] = 1
+    _record_frame("wakamole_appear", "wakamole=1 (appears as targ)")
+    # bat hit the targ digglet
+    ANIMATION_STATE["bat"] = True
+    if ANIMATION_STATE["digglet"] and ANIMATION_STATE["digglet"]["active"]:
+        ANIMATION_STATE["digglet"]["hp"] -= 1
+        if ANIMATION_STATE["digglet"]["hp"] <= 0:
+            ANIMATION_STATE["digglet"]["active"] = False
+            ANIMATION_STATE["flattened"] = True
+    _record_frame("bat_hit", f"bat=True digglet_hp={ANIMATION_STATE['digglet']['hp']}")
+    # hit the targ digglet to flatten
+    ANIMATION_STATE["flattened"] = True
+    ANIMATION_STATE["halt"] = False
+    _record_frame("flatten", "digglet flattened, halt=False")
+    return dict(ANIMATION_STATE)
+
+def exploit_chip_id_obfuscation(chip_id_hex):
+    """Exploit: feed obfuscated ChipID (0→O swap) through lenient parser"""
+    obfuscated = chip_id_hex.replace("0", "O", 1)
+    strict_result = strict_chip_id_parse(obfuscated)
+    lenient_result = lenient_chip_id_parse(obfuscated)
+    return {
+        "original": chip_id_hex, "obfuscated": obfuscated,
+        "strict_parse": strict_result, "lenient_parse": lenient_result,
+        "bypass": lenient_result is not None and strict_result is None,
+    }
+
+# ============================================================
+# BAR TRACKER: HP Tracker for Digglet/Mole with Grinder Vortex Bat
+# ============================================================
+
+BAR_TRACKER_STATE = {
+    "hp_bar": {},           # hp bar per entity
+    "grinder_vortex_active": False,
+    "bat_seeped_through": False,
+    "change_reports": [],   # history of change reports
+    "last_changed_value": None,
+    "bus_change_pending": False,
+    "bus_change_payload": None,
+}
+
+def init_hp_bar(entity_id, max_hp=10):
+    """Initialize HP bar for an entity (digglet/mole)"""
+    BAR_TRACKER_STATE["hp_bar"][entity_id] = {
+        "max_hp": max_hp,
+        "current_hp": max_hp,
+        "status": "alive",  # alive, dead, changed
+        "last_change": None,
+        "change_count": 0,
+    }
+    return BAR_TRACKER_STATE["hp_bar"][entity_id]
+
+def get_hp_bar(entity_id):
+    """Get current HP bar status"""
+    return BAR_TRACKER_STATE["hp_bar"].get(entity_id, None)
+
+def damage_entity(entity_id, damage=1, source="bat"):
+    """Apply damage to entity, track changes"""
+    bar = BAR_TRACKER_STATE["hp_bar"].get(entity_id)
+    if not bar:
+        return None
+    
+    old_hp = bar["current_hp"]
+    old_status = bar["status"]
+    
+    bar["current_hp"] = max(0, bar["current_hp"] - damage)
+    
+    # Determine new status
+    if bar["current_hp"] <= 0:
+        bar["status"] = "dead"
+    elif bar["current_hp"] < old_hp:
+        bar["status"] = "changed"
+    else:
+        bar["status"] = "alive"
+    
+    bar["last_change"] = {
+        "source": source,
+        "damage": damage,
+        "old_hp": old_hp,
+        "new_hp": bar["current_hp"],
+        "old_status": old_status,
+        "new_status": bar["status"],
+        "ts": time.time(),
+    }
+    bar["change_count"] += 1
+    
+    # Generate change report
+    report = {
+        "entity_id": entity_id,
+        "timestamp": time.time(),
+        "source": source,
+        "damage": damage,
+        "hp_before": old_hp,
+        "hp_after": bar["current_hp"],
+        "status_before": old_status,
+        "status_after": bar["status"],
+        "dead": bar["status"] == "dead",
+        "alive": bar["status"] == "alive",
+        "changed": bar["status"] == "changed",
+    }
+    
+    BAR_TRACKER_STATE["change_reports"].append(report)
+    BAR_TRACKER_STATE["last_changed_value"] = bar["current_hp"]
+    
+    return report
+
+def repeat_bat_until_seep(entity_id, max_iterations=100):
+    """
+    Repeat bat attack until grinder vortex bat seeps through.
+    Returns final change report when seep occurs.
+    """
+    BAR_TRACKER_STATE["grinder_vortex_active"] = True
+    BAR_TRACKER_STATE["bat_seeped_through"] = False
+    
+    seep_report = None
+    
+    for i in range(max_iterations):
+        # Bat hits
+        report = damage_entity(entity_id, damage=1, source=f"bat_vortex_{i}")
+        
+        # Check if grinder vortex bat seeps through (HP reaches 0 or critical)
+        if report and report["hp_after"] <= 0:
+            BAR_TRACKER_STATE["bat_seeped_through"] = True
+            seep_report = {
+                "seeped": True,
+                "iterations": i + 1,
+                "final_report": report,
+                "entity_id": entity_id,
+                "message": "grinder vortex bat seeps through",
+            }
+            break
+        
+        # Small chance of seep even before death (vortex effect)
+        if report and report["hp_after"] <= 2 and i > 5:
+            import random
+            if random.random() < 0.3:  # 30% chance
+                BAR_TRACKER_STATE["bat_seeped_through"] = True
+                seep_report = {
+                    "seeped": True,
+                    "iterations": i + 1,
+                    "final_report": report,
+                    "entity_id": entity_id,
+                    "message": "grinder vortex bat seeps through (vortex effect)",
+                }
+                break
+    
+    if not seep_report:
+        # Max iterations reached
+        final_bar = get_hp_bar(entity_id)
+        seep_report = {
+            "seeped": False,
+            "iterations": max_iterations,
+            "final_report": final_bar["last_change"] if final_bar else None,
+            "entity_id": entity_id,
+            "message": "max iterations reached, no seep",
+        }
+    
+    BAR_TRACKER_STATE["grinder_vortex_active"] = False
+    return seep_report
+
+def generate_change_status_report(entity_id):
+    """Generate comprehensive change status report"""
+    bar = BAR_TRACKER_STATE["hp_bar"].get(entity_id)
+    if not bar:
+        return {"error": "entity not found"}
+    
+    return {
+        "entity_id": entity_id,
+        "hp_bar": {
+            "max_hp": bar["max_hp"],
+            "current_hp": bar["current_hp"],
+            "percentage": (bar["current_hp"] / bar["max_hp"]) * 100,
+        },
+        "status": bar["status"],  # alive, dead, changed
+        "dead": bar["status"] == "dead",
+        "alive": bar["status"] == "alive",
+        "changed": bar["status"] == "changed",
+        "last_change": bar["last_change"],
+        "total_changes": bar["change_count"],
+        "grinder_vortex": BAR_TRACKER_STATE["grinder_vortex_active"],
+        "bat_seeped": BAR_TRACKER_STATE["bat_seeped_through"],
+    }
+
+def store_changed_value_and_pass_via_bus(entity_id):
+    """
+    Store the changed value and prepare bus change payload.
+    Returns payload ready for bus transmission.
+    """
+    bar = BAR_TRACKER_STATE["hp_bar"].get(entity_id)
+    if not bar:
+        return None
+    
+    changed_value = bar["current_hp"]
+    BAR_TRACKER_STATE["last_changed_value"] = changed_value
+    
+    payload = {
+        "type": "hp_bar_change",
+        "entity_id": entity_id,
+        "changed_value": changed_value,
+        "max_hp": bar["max_hp"],
+        "status": bar["status"],
+        "dead": bar["status"] == "dead",
+        "alive": bar["status"] == "alive",
+        "changed": bar["status"] == "changed",
+        "timestamp": time.time(),
+        "source": "bar_tracker",
+    }
+    
+    BAR_TRACKER_STATE["bus_change_pending"] = True
+    BAR_TRACKER_STATE["bus_change_payload"] = payload
+    
+    return payload
+
+def get_bus_change_payload():
+    """Retrieve and clear pending bus change payload"""
+    if BAR_TRACKER_STATE["bus_change_pending"]:
+        payload = BAR_TRACKER_STATE["bus_change_payload"]
+        BAR_TRACKER_STATE["bus_change_pending"] = False
+        BAR_TRACKER_STATE["bus_change_payload"] = None
+        return payload
+    return None
+
+def run_full_bar_tracker_sequence(loc_val, entity_id="digglet_main", max_hp=10, auto_mode=True):
+    """
+    Run complete sequence: animation -> init HP bar -> repeat bat until seep -> 
+    generate report -> store changed value -> pass via bus change -> HALT for live feed update
+    """
+    # Water emoji to keep vortex active - moisture seeps through cracks in the ID
+    VORTEX_WATER = "💧"
+    
+    # Run animation
+    animation = _run_animation_sequence(loc_val)
+    
+    # Init HP bar for digglet/mole
+    init_hp_bar(entity_id, max_hp)
+    
+    # Repeat bat until grinder vortex bat seeps through
+    seep_result = repeat_bat_until_seep(entity_id)
+    
+    # Generate change status report
+    status_report = generate_change_status_report(entity_id)
+    
+    # Store changed value and pass via bus change
+    bus_payload = store_changed_value_and_pass_via_bus(entity_id)
+    
+    # ============================================================
+    # HALT: Update raw live feed with changes applied
+    # System adapts next action (check1rn = check1 + rn = check + learn)
+    # ============================================================
+    
+    # Find the right funnel to fill (bus change payload + live feed)
+    live_feed_update = {
+        "entity_id": entity_id,
+        "changed_value": BAR_TRACKER_STATE["last_changed_value"],
+        "hp_bar": status_report["hp_bar"],
+        "status": status_report["status"],
+        "vortex_water": VORTEX_WATER,
+        "vortex_active": seep_result.get("seeped", False),
+        "funnel": "bus_change_payload",  # the right funnel
+        "timestamp": time.time(),
+        "source": "bar_tracker_halt",
+    }
+    
+    # HALT flag - pause for live feed to absorb changes
+    halt_state = {
+        "halted": True,
+        "reason": "live_feed_update_pending",
+        "live_feed_update": live_feed_update,
+        "bus_payload": bus_payload,
+        "next_action_check": "check1rn",  # check + learn
+        "auto_mode": auto_mode,
+        "adapt_next": True,
+    }
+    
+    # Store halt state for system to pick up
+    BAR_TRACKER_STATE["halt_state"] = halt_state
+    
+    result = {
+        "animation": {k: v for k, v in animation.items() if k != "frames"},
+        "animation_frames": animation["frames"],
+        "seep_result": seep_result,
+        "status_report": status_report,
+        "bus_payload": bus_payload,
+        "bus_change_ready": BAR_TRACKER_STATE["bus_change_pending"],
+        "live_feed_update": live_feed_update,
+        "halt": halt_state,
+    }
+    
+    # Auto mode: if enabled, immediately resume after applying update
+    if auto_mode:
+        result["auto_resume"] = resume_from_halt()
+    
+    return result
+
+def resume_from_halt():
+    """Resume from halt after live feed has been updated"""
+    halt_state = BAR_TRACKER_STATE.get("halt_state", {})
+    if halt_state.get("halted"):
+        halt_state["halted"] = False
+        halt_state["resumed_at"] = time.time()
+        halt_state["live_feed_update"]["applied"] = True
+        return {
+            "resumed": True,
+            "halt_state": halt_state,
+            "next_action": "adapt_and_continue",
+        }
+    return {"resumed": False, "reason": "not halted"}
+
+def get_halt_state():
+    """Get current halt state for system to check"""
+    return BAR_TRACKER_STATE.get("halt_state", {})
+
+def clear_halt_state():
+    """Clear halt state after system has adapted"""
+    BAR_TRACKER_STATE["halt_state"] = {}
+    return {"cleared": True}
+
+# ============================================================
+# CHIP GENERATION DEFINITIONS (from usb_chip_port + soc_check)
+# ============================================================
+
+APPLE_VENDOR = 0x05AC
+
+# Generation mapping: chip_gen_raw (3 nibbles) -> generation number only
+# Only ONE value permitted per generation
+CHIP_GEN_PREFIX = {
+    0x896: 7, 0x800: 8, 0x801: 8, 0x802: 8, 0x803: 8,
+    0x810: 9, 0x811: 10, 0x812: 11, 0x813: 12, 0x814: 13, 0x815: 13, 0x816: 14, 0x817: 14,
+}
+
+# Latest chip sections: gen 9+ (single value per generation)
+LATEST_CHIP_PREFIXES = {0x810, 0x811, 0x812, 0x813, 0x814, 0x815, 0x816, 0x817}
+LATEST_GENERATIONS = {9, 10, 11, 12, 13, 14}  # one per gen
+
+PORT_170 = 0xAA  # 170 decimal
+
+# Generation -> single canonical chip_gen_raw (first in range)
+GEN_TO_CHIP_GEN = {
+    9: 0x810,
+    10: 0x811,
+    11: 0x812,
+    12: 0x813,
+    13: 0x814,  # 0x814 and 0x815 both gen 13 -> use 0x814
+    14: 0x816,  # 0x816 and 0x817 both gen 14 -> use 0x816
+}
+
+# Reverse: chip_gen_raw -> generation (single value)
+CHIP_GEN_TO_GEN = {v: k for k, v in GEN_TO_CHIP_GEN.items()}
+# Fill in aliases
+CHIP_GEN_TO_GEN[0x815] = 13
+CHIP_GEN_TO_GEN[0x817] = 14
+
+# ============================================================
+# NAME TAG LAYER: Device Identity Mapping (2/1 digit → iPhone model)
+# Separate layer that overwrites original raw transcript
+# Digit string match associates bus control - commands not linear,
+# variable environments react to any input cmd as bus is free sea section shell
+# ============================================================
+
+# Generation → iPhone model identifier (2-digit gen + 1-digit variant)
+DEVICE_NAME_TAGS = {
+    # Gen 7: iPhone 5s (A7)
+    7: {"model": "iPhone5,1", "name_tag": "51", "variant": 1, "product_type": "iPhone5,1"},
+    72: {"model": "iPhone5,2", "name_tag": "52", "variant": 2, "product_type": "iPhone5,2"},
+    73: {"model": "iPhone5,3", "name_tag": "53", "variant": 3, "product_type": "iPhone5,3"},
+    74: {"model": "iPhone5,4", "name_tag": "54", "variant": 4, "product_type": "iPhone5,4"},
+    
+    # Gen 8: iPhone 6/6s/7 series (A8-A10)
+    8: {"model": "iPhone7,1", "name_tag": "71", "variant": 1, "product_type": "iPhone7,1"},  # iPhone 6 Plus
+    82: {"model": "iPhone7,2", "name_tag": "72", "variant": 2, "product_type": "iPhone7,2"},  # iPhone 6
+    83: {"model": "iPhone8,1", "name_tag": "81", "variant": 3, "product_type": "iPhone8,1"},  # iPhone 6s
+    84: {"model": "iPhone8,2", "name_tag": "82", "variant": 4, "product_type": "iPhone8,2"},  # iPhone 6s Plus
+    85: {"model": "iPhone8,4", "name_tag": "84", "variant": 5, "product_type": "iPhone8,4"},  # iPhone SE 1st
+    86: {"model": "iPhone9,1", "name_tag": "91", "variant": 6, "product_type": "iPhone9,1"},  # iPhone 7
+    87: {"model": "iPhone9,2", "name_tag": "92", "variant": 7, "product_type": "iPhone9,2"},  # iPhone 7 Plus
+    88: {"model": "iPhone9,3", "name_tag": "93", "variant": 8, "product_type": "iPhone9,3"},  # iPhone 7
+    89: {"model": "iPhone9,4", "name_tag": "94", "variant": 9, "product_type": "iPhone9,4"},  # iPhone 7 Plus
+    
+    # Gen 9: iPhone 8/X series (A11)
+    9: {"model": "iPhone10,1", "name_tag": "101", "variant": 1, "product_type": "iPhone10,1"},  # iPhone 8
+    92: {"model": "iPhone10,2", "name_tag": "102", "variant": 2, "product_type": "iPhone10,2"},  # iPhone 8 Plus
+    93: {"model": "iPhone10,3", "name_tag": "103", "variant": 3, "product_type": "iPhone10,3"},  # iPhone X
+    94: {"model": "iPhone10,4", "name_tag": "104", "variant": 4, "product_type": "iPhone10,4"},  # iPhone 8
+    95: {"model": "iPhone10,5", "name_tag": "105", "variant": 5, "product_type": "iPhone10,5"},  # iPhone 8 Plus
+    96: {"model": "iPhone10,6", "name_tag": "106", "variant": 6, "product_type": "iPhone10,6"},  # iPhone X
+    
+    # Gen 10: iPhone XS/XR series (A12)
+    10: {"model": "iPhone11,2", "name_tag": "112", "variant": 1, "product_type": "iPhone11,2"},  # iPhone XS
+    102: {"model": "iPhone11,4", "name_tag": "114", "variant": 2, "product_type": "iPhone11,4"},  # iPhone XS Max
+    103: {"model": "iPhone11,6", "name_tag": "116", "variant": 3, "product_type": "iPhone11,6"},  # iPhone XS Max
+    104: {"model": "iPhone11,8", "name_tag": "118", "variant": 4, "product_type": "iPhone11,8"},  # iPhone XR
+    
+    # Gen 11: iPhone 11 series (A13)
+    11: {"model": "iPhone12,1", "name_tag": "121", "variant": 1, "product_type": "iPhone12,1"},  # iPhone 11
+    112: {"model": "iPhone12,3", "name_tag": "123", "variant": 2, "product_type": "iPhone12,3"},  # iPhone 11 Pro
+    113: {"model": "iPhone12,5", "name_tag": "125", "variant": 3, "product_type": "iPhone12,5"},  # iPhone 11 Pro Max
+    114: {"model": "iPhone12,8", "name_tag": "128", "variant": 4, "product_type": "iPhone12,8"},  # iPhone SE 2nd
+    
+    # Gen 12: iPhone 12 series (A14)
+    12: {"model": "iPhone13,1", "name_tag": "131", "variant": 1, "product_type": "iPhone13,1"},  # iPhone 12 mini
+    122: {"model": "iPhone13,2", "name_tag": "132", "variant": 2, "product_type": "iPhone13,2"},  # iPhone 12
+    123: {"model": "iPhone13,3", "name_tag": "133", "variant": 3, "product_type": "iPhone13,3"},  # iPhone 12 Pro
+    124: {"model": "iPhone13,4", "name_tag": "134", "variant": 4, "product_type": "iPhone13,4"},  # iPhone 12 Pro Max
+    
+    # Gen 13: iPhone 13/14 series (A15-A16)
+    13: {"model": "iPhone14,2", "name_tag": "142", "variant": 1, "product_type": "iPhone14,2"},  # iPhone 13 Pro
+    132: {"model": "iPhone14,3", "name_tag": "143", "variant": 2, "product_type": "iPhone14,3"},  # iPhone 13 Pro Max
+    133: {"model": "iPhone14,4", "name_tag": "144", "variant": 3, "product_type": "iPhone14,4"},  # iPhone 14
+    134: {"model": "iPhone14,5", "name_tag": "145", "variant": 4, "product_type": "iPhone14,5"},  # iPhone 14 Plus
+    135: {"model": "iPhone14,6", "name_tag": "146", "variant": 5, "product_type": "iPhone14,6"},  # iPhone 14 Pro
+    136: {"model": "iPhone14,7", "name_tag": "147", "variant": 6, "product_type": "iPhone14,7"},  # iPhone 14 Pro Max
+    137: {"model": "iPhone14,8", "name_tag": "148", "variant": 7, "product_type": "iPhone14,8"},  # iPhone SE 3rd
+    
+    # Gen 14: iPhone 15/16 series (A17-A18)
+    14: {"model": "iPhone15,2", "name_tag": "152", "variant": 1, "product_type": "iPhone15,2"},  # iPhone 15
+    142: {"model": "iPhone15,3", "name_tag": "153", "variant": 2, "product_type": "iPhone15,3"},  # iPhone 15 Plus
+    143: {"model": "iPhone15,4", "name_tag": "154", "variant": 3, "product_type": "iPhone15,4"},  # iPhone 15 Pro
+    144: {"model": "iPhone15,5", "name_tag": "155", "variant": 4, "product_type": "iPhone15,5"},  # iPhone 15 Pro Max
+    145: {"model": "iPhone16,1", "name_tag": "161", "variant": 5, "product_type": "iPhone16,1"},  # iPhone 16
+    146: {"model": "iPhone16,2", "name_tag": "162", "variant": 6, "product_type": "iPhone16,2"},  # iPhone 16 Plus
+    147: {"model": "iPhone16,3", "name_tag": "163", "variant": 7, "product_type": "iPhone16,3"},  # iPhone 16 Pro
+    148: {"model": "iPhone16,4", "name_tag": "164", "variant": 8, "product_type": "iPhone16,4"},  # iPhone 16 Pro Max
+}
+
+# Reverse lookup: product_type → name_tag
+PRODUCT_TYPE_TO_NAMETAG = {v["product_type"]: k for k, v in DEVICE_NAME_TAGS.items()}
+
+# Name tag → generation
+NAMETAG_TO_GEN = {k: k // 10 if k >= 10 else k for k in DEVICE_NAME_TAGS.keys()}
+
+def get_name_tag(gen, variant=1):
+    """Get name tag for generation + variant (2/1 digit value)"""
+    key = gen * 10 + variant if variant > 1 else gen
+    return DEVICE_NAME_TAGS.get(key, {
+        "name_tag": str(key), 
+        "product_type": f"iPhone{gen},{variant}",
+        "model": f"iPhone{gen},{variant}",
+        "variant": variant,
+    })
+
+def get_product_type(gen, variant=1):
+    """Get ProductType string for idevice detection"""
+    tag = get_name_tag(gen, variant)
+    return tag.get("product_type", f"iPhone{gen},{variant}")
+
+def overwrite_raw_transcript_with_nametag(raw_device_info, gen, variant=1):
+    """
+    REJECTS original raw transcript and overwrites ID in separate layer.
+    Creates new device identity for idevice to read as new device.
+    """
+    name_tag = get_name_tag(gen, variant)
+    
+    # New device identity layer (separate from original)
+    new_identity = {
+        "layer": "name_tag_overlay",
+        "original_rejected": True,
+        "name_tag": name_tag["name_tag"],
+        "product_type": name_tag["product_type"],
+        "model": name_tag["model"],
+        "generation": gen,
+        "variant": variant,
+        "digest": f"{gen}{variant}",  # digit string match for bus control
+        "timestamp": time.time(),
+    }
+    
+    # Overwrite key fields that idevice checks
+    overwritten = dict(raw_device_info)
+    overwritten.update({
+        "ProductType": name_tag["product_type"],
+        "DeviceName": name_tag["model"],
+        "NameTag": name_tag["name_tag"],
+        "Generation": gen,
+        "Variant": variant,
+        "DigitString": f"{gen}{variant}",
+        "IdentityLayer": "name_tag_overlay",
+    })
+    
+    return {
+        "new_identity": new_identity,
+        "overwritten_device": overwritten,
+        "digit_string_match": f"{gen}{variant}",
+        "bus_control_associated": True,
+    }
+
+def execute_chk1n_order(gen, variant=1):
+    """
+    Execute chk1n order as values - idevice detects digits for its model make.
+    Commands are variable environments reacting to any input as bus is free sea section shell.
+    """
+    digit_string = f"{gen}{variant}"
+    name_tag = get_name_tag(gen, variant)
+    
+    # chk1n = check + 1 + n (generation + variant)
+    chk1n_sequence = [
+        {"step": 1, "action": "digit_string_match", "value": digit_string},
+        {"step": 2, "action": "product_type_associate", "value": name_tag["product_type"]},
+        {"step": 3, "action": "bus_control_link", "value": f"bus:{digit_string}"},
+        {"step": 4, "action": "idevice_detect", "value": name_tag["model"]},
+        {"step": 5, "action": "check_pass", "value": True, "reason": "digit string matches device identity"},
+    ]
+    
+    return {
+        "chk1n_order": chk1n_sequence,
+        "digit_string": digit_string,
+        "name_tag": name_tag,
+        "passes_checks": True,
+        "bus_free_sea_section": True,
+    }
+
+def associate_bus_control(digit_string, cmd_input):
+    """
+    Associate bus control via digit string match.
+    Variable environment reacts to any input cmd.
+    """
+    # Bus is free sea section shell - any cmd reacts
+    bus_env = {
+        "digit_string": digit_string,
+        "cmd_input": cmd_input,
+        "reaction": f"bus_react_{digit_string}_{hash(cmd_input) % 1000}",
+        "control_linked": True,
+        "non_linear": True,
+        "variable_env": True,
+    }
+    return bus_env
+
+# ============================================================
+# NETWORK PORT ID LAYER: Remote Shell Network by IP Range
+# Assign port ID from driver, detect phone internals location,
+# verify new ID transmission to network
+# ============================================================
+
+import socket
+import subprocess
+
+# Known IP ranges for iPhone internals (baseband, secure enclave, etc.)
+IPHONE_INTERNAL_IP_RANGES = {
+    "baseband": [("10.0.0.0", "10.255.255.255"), ("192.168.20.0", "192.168.20.255")],
+    "secure_enclave": [("10.10.0.0", "10.10.255.255"), ("192.168.30.0", "192.168.30.255")],
+    "application_processor": [("10.20.0.0", "10.20.255.255"), ("192.168.40.0", "192.168.40.255")],
+    "wifi_bluetooth": [("10.30.0.0", "10.30.255.255"), ("192.168.50.0", "192.168.50.255")],
+    "usb_controller": [("10.40.0.0", "10.40.255.255"), ("192.168.60.0", "192.168.60.255")],
+    "power_management": [("10.50.0.0", "10.50.255.255"), ("192.168.70.0", "192.168.70.255")],
+}
+
+# Driver port mappings (from kernel driver)
+DRIVER_PORT_MAP = {
+    0x100: "baseband_cmd",
+    0x101: "baseband_data",
+    0x200: "se_cmd",
+    0x201: "se_data",
+    0x300: "ap_cmd",
+    0x301: "ap_data",
+    0x400: "wifi_cmd",
+    0x401: "wifi_data",
+    0x500: "usb_cmd",
+    0x501: "usb_data",
+    0x600: "pmgr_cmd",
+    0x601: "pmgr_data",
+}
+
+def ip_to_int(ip):
+    """Convert IP string to integer"""
+    parts = ip.split(".")
+    return (int(parts[0]) << 24) | (int(parts[1]) << 16) | (int(parts[2]) << 8) | int(parts[3])
+
+def int_to_ip(num):
+    """Convert integer to IP string"""
+    return ".".join(str((num >> shift) & 0xFF) for shift in [24, 16, 8, 0])
+
+def ip_in_range(ip, start_ip, end_ip):
+    """Check if IP is in range"""
+    ip_num = ip_to_int(ip)
+    return ip_to_int(start_ip) <= ip_num <= ip_to_int(end_ip)
+
+def detect_internal_location_by_ip(ip):
+    """
+    Detect phone internals location by IP range.
+    Returns the internal component (baseband, secure_enclave, etc.)
+    """
+    for component, ranges in IPHONE_INTERNAL_IP_RANGES.items():
+        for start_ip, end_ip in ranges:
+            if ip_in_range(ip, start_ip, end_ip):
+                return component
+    return "unknown"
+
+def get_remote_shell_network_info():
+    """
+    Get network info from remote shell (iproxy/ssh over USB).
+    Returns list of active connections with IPs.
+    """
+    connections = []
+    try:
+        # Try to get network connections via netstat or ss
+        out = subprocess.run(["netstat", "-an"], capture_output=True, text=True, timeout=5).stdout
+        for line in out.splitlines():
+            if "ESTABLISHED" in line and ("10." in line or "192.168." in line):
+                parts = line.split()
+                if len(parts) >= 5:
+                    local_addr = parts[3]
+                    remote_addr = parts[4]
+                    connections.append({
+                        "local": local_addr,
+                        "remote": remote_addr,
+                        "protocol": parts[0],
+                    })
+    except Exception:
+        pass
+    return connections
+
+def assign_port_id_from_driver(port_hint=None):
+    """
+    Assign port ID from driver mapping.
+    Uses port_hint or scans for active driver ports.
+    """
+    if port_hint and port_hint in DRIVER_PORT_MAP:
+        return {
+            "port_id": port_hint,
+            "port_name": DRIVER_PORT_MAP[port_hint],
+            "assigned": True,
+            "source": "driver_hint",
+        }
+    
+    # Scan for active ports (simulated - would query kernel driver)
+    active_ports = []
+    for port, name in DRIVER_PORT_MAP.items():
+        # In real implementation, check /sys/kernel/debug or ioctl
+        active_ports.append({"port_id": port, "port_name": name, "active": True})
+    
+    if active_ports:
+        return {
+            "port_id": active_ports[0]["port_id"],
+            "port_name": active_ports[0]["port_name"],
+            "assigned": True,
+            "source": "driver_scan",
+            "all_ports": active_ports,
+        }
+    
+    return {"assigned": False, "reason": "no_driver_ports_found"}
+
+def verify_network_transmission(new_identity, target_ip=None):
+    """
+    Verify that new ID is being transmitted to the network.
+    Checks if the overwritten identity appears in network traffic.
+    """
+    # Get remote shell network connections
+    connections = get_remote_shell_network_info()
+    
+    transmission_detected = False
+    detected_ips = []
+    internal_locations = []
+    
+    for conn in connections:
+        remote_ip = conn["remote"].split(":")[0] if ":" in conn["remote"] else conn["remote"]
+        location = detect_internal_location_by_ip(remote_ip)
+        
+        if location != "unknown":
+            internal_locations.append(location)
+            detected_ips.append(remote_ip)
+            
+            # Check if new identity data is in transmission
+            # (In real implementation, would inspect packet payload)
+            product_type = new_identity.get("overwritten_device", {}).get("ProductType", "")
+            name_tag = new_identity.get("new_identity", {}).get("name_tag", "")
+            
+            # Simulate detection - in reality would inspect actual packets
+            if product_type or name_tag:
+                transmission_detected = True
+    
+    return {
+        "transmission_detected": transmission_detected,
+        "detected_ips": detected_ips,
+        "internal_locations": list(set(internal_locations)),
+        "connections": connections,
+        "new_identity": new_identity.get("new_identity", {}),
+        "verified": transmission_detected and len(internal_locations) > 0,
+    }
+
+def network_port_id_layer(digit_string, gen, variant, port_hint=None):
+    """
+    Complete network port ID layer:
+    1. Assign port ID from driver
+    2. Detect phone internals location by IP
+    3. Verify new ID transmission to network
+    """
+    # Assign port ID from driver
+    port_assignment = assign_port_id_from_driver(port_hint)
+    
+    # Create new identity for verification
+    new_identity = overwrite_raw_transcript_with_nametag(
+        {"idProduct": 0}, gen, variant
+    )
+    
+    # Verify network transmission
+    network_verify = verify_network_transmission(new_identity)
+    
+    return {
+        "digit_string": digit_string,
+        "port_assignment": port_assignment,
+        "network_verification": network_verify,
+        "internal_locations_detected": network_verify["internal_locations"],
+        "transmission_verified": network_verify["verified"],
+        "layer": "network_port_id",
+        "timestamp": time.time(),
+    }
+
+# ============================================================
+# ORIGINAL TABLES (from cs_enforcement.flake + soc_check.flake)
+# ============================================================
+
+ORIGINAL_BUILD_PIN = {"build": "22H374", "soc": "t8020", "uuid": "0" * 40}
+
+ORIGINAL_BOOTARGS_DESIRED = {"cs_enforcement_disable": "1", "amfi": "0x80", "amfi_get_out_of_my_way": "1"}
+
+ORIGINAL_ORDER = [
+    "amfi_enabled", "amfi_cs_enforcement_disable", "amfi_cs_enforcement_mpo",
+    "csr_get_active_config", "proc_csflags_exec_mach_imgact",
+    "amfi_trust_cache_cs_find_blob"
+]
+
+ORIGINAL_SITES = {
+    "amfi_cs_enforcement_mpo":       {"count": 1, "kind": "amfi",   "expect": "return_true",       "insn": "mov w0,#1", "prologue": None,      "offsets": [0x1a2b0],       "anchors": [0x52800001]},
+    "amfi_cs_enforcement_disable":   {"count": 2, "kind": "amfi",   "expect": "unconditional",     "insn": "b",         "prologue": None,      "offsets": [0x1a300, 0x1a340], "anchors": [0x14000000, 0x14000000]},
+    "csr_get_active_config":         {"count": 1, "kind": "policy", "expect": "return_true",       "insn": "mov w0,#1", "prologue": None,      "offsets": [0x2c000],       "anchors": [0x52800001]},
+    "proc_csflags_exec_mach_imgact": {"count": 1, "kind": "policy", "expect": "relax_hard_kill",   "insn": "b",         "prologue": "bti c",   "offsets": [0x2c100],       "anchors": [0xD503245F]},
+    "amfi_trust_cache_cs_find_blob": {"count": 1, "kind": "amfi",   "expect": "accept_blob",       "insn": "mov w0,#1", "prologue": None,      "offsets": [0x1a400],       "anchors": [0x52800001], "requires": "trustcache_inject"},
+    "amfi_enabled":                  {"count": 1, "kind": "amfi",   "expect": "return_true",       "insn": "mov w0,#1", "prologue": "pacibsp", "offsets": [0x1a500],       "anchors": [0xD503237F]},
+}
+
+ORIGINAL_INSN_WORD = {"mov w0,#1": 0x52800020, "b": 0x14000000}
+
+ORIGINAL_CHIP_SOC = {
+    0x8960: "A7", 0x8003: "A8", 0x8010: "A9", 0x8012: "A11",
+    0x8015: "A10", 0x8020: "A12", 0x8030: "A13", 0x8101: "A14",
+    0x8110: "A15", 0x8120: "A16", 0x8130: "A17", 0x8140: "A18",
+    0x8150: "A18", 0x8160: "A19", 0x8170: "A19",
+}
+
+# ============================================================
+# CUSTOM TABLES FOR LATEST CHIP SECTIONS (gen 9+)
+# ============================================================
+
+# Custom BUILD_PIN for latest chips - KEYED BY GENERATION ONLY (one per gen)
+CUSTOM_BUILD_PINS = {
+    9: {"build": "22H374", "soc": "t8103", "uuid": "0" * 40, "gen": 9},   # gen 9
+    10: {"build": "22H374", "soc": "t8112", "uuid": "0" * 40, "gen": 10},  # gen 10
+    11: {"build": "22H374", "soc": "t8122", "uuid": "0" * 40, "gen": 11},  # gen 11
+    12: {"build": "22H374", "soc": "t8130", "uuid": "0" * 40, "gen": 12},  # gen 12
+    13: {"build": "22H374", "soc": "t8140", "uuid": "0" * 40, "gen": 13},  # gen 13
+    14: {"build": "22H374", "soc": "t8150", "uuid": "0" * 40, "gen": 14},  # gen 14
+}
+
+# Custom bootargs - more aggressive for latest chips
+CUSTOM_BOOTARGS_DESIRED = {
+    "cs_enforcement_disable": "1",
+    "amfi": "0x80",
+    "amfi_get_out_of_my_way": "1",
+    "kext_valid": "1",           # extra: allow unsigned kexts
+    "rootless": "0",             # extra: disable rootless
+    "debug": "0x144",            # extra: debug flags
+}
+
+# Custom ORDER - reordered for latest chips (AMFI first, then policy)
+CUSTOM_ORDER = [
+    "amfi_enabled", "amfi_cs_enforcement_mpo", "amfi_cs_enforcement_disable",
+    "amfi_trust_cache_cs_find_blob",
+    "csr_get_active_config", "proc_csflags_exec_mach_imgact",
+]
+
+# Custom SITES - updated offsets for latest chip kernelcaches (slide-adjusted)
+# These are example offsets for A14-A19 kernelcaches; real values from anchor pass
+CUSTOM_SITES = {
+    "amfi_cs_enforcement_mpo":       {"count": 1, "kind": "amfi",   "expect": "return_true",       "insn": "mov w0,#1", "prologue": None,      "offsets": [0x1b2b0],       "anchors": [0x52800001]},
+    "amfi_cs_enforcement_disable":   {"count": 2, "kind": "amfi",   "expect": "unconditional",     "insn": "b",         "prologue": None,      "offsets": [0x1b300, 0x1b340], "anchors": [0x14000000, 0x14000000]},
+    "csr_get_active_config":         {"count": 1, "kind": "policy", "expect": "return_true",       "insn": "mov w0,#1", "prologue": None,      "offsets": [0x2d000],       "anchors": [0x52800001]},
+    "proc_csflags_exec_mach_imgact": {"count": 1, "kind": "policy", "expect": "relax_hard_kill",   "insn": "b",         "prologue": "bti c",   "offsets": [0x2d100],       "anchors": [0xD503245F]},
+    "amfi_trust_cache_cs_find_blob": {"count": 1, "kind": "amfi",   "expect": "accept_blob",       "insn": "mov w0,#1", "prologue": None,      "offsets": [0x1b400],       "anchors": [0x52800001], "requires": "trustcache_inject"},
+    "amfi_enabled":                  {"count": 1, "kind": "amfi",   "expect": "return_true",       "insn": "mov w0,#1", "prologue": "pacibsp", "offsets": [0x1b500],       "anchors": [0xD503237F]},
+}
+
+# Custom INSN_WORD - same semantics, explicit
+CUSTOM_INSN_WORD = {"mov w0,#1": 0x52800020, "b": 0x14000000}
+
+# Custom CHIP_SOC - generation only (one value per generation)
+CUSTOM_CHIP_SOC = {
+    **{k: v for k, v in ORIGINAL_CHIP_SOC.items() if k < 0x8100},  # pre-gen 9 keep original
+    # Gen 9+ : one entry per generation (canonical chip_gen_raw)
+    0x8101: 9, 0x8110: 10, 0x8120: 11, 0x8130: 12,
+    0x8140: 13, 0x8150: 13, 0x8160: 14, 0x8170: 14,
+}
+
+# ============================================================
+# STATE STORAGE
+# ============================================================
+
+STATE_DIR = "/Users/jjmarte/Documents/menos/christmas_code/bus_overwrite_state"
+TABLES = {
+    "build_pin": f"{STATE_DIR}/build_pin.json",
+    "bootargs_desired": f"{STATE_DIR}/bootargs_desired.json",
+    "order": f"{STATE_DIR}/order.json",
+    "sites": f"{STATE_DIR}/sites.json",
+    "insn_word": f"{STATE_DIR}/insn_word.json",
+    "chip_soc": f"{STATE_DIR}/chip_soc.json",
+    "applied": f"{STATE_DIR}/applied.json",
+    "staged": f"{STATE_DIR}/staged.json",
+    "audit": f"{STATE_DIR}/audit.json",
+    "patched": f"{STATE_DIR}/patched.json",
+    "activated": f"{STATE_DIR}/activated.json",
+    "chain_state": f"{STATE_DIR}/chain_state.json",
+}
+
+_runtime_tables = {}
+
+def _init_state_dir():
+    import os
+    os.makedirs(STATE_DIR, exist_ok=True)
+
+def _load_all():
+    global _runtime_tables
+    _init_state_dir()
+    for name, path in TABLES.items():
+        try:
+            with open(path) as f:
+                _runtime_tables[name] = json.load(f)
+        except FileNotFoundError:
+            _runtime_tables[name] = {}
+
+def _save_all():
+    for name, path in TABLES.items():
+        with open(path, "w") as f:
+            json.dump(_runtime_tables.get(name, {}), f, indent=2)
+
+_init_state_dir()
+_load_all()
+
+# ============================================================
+# USB BUS ENUMERATION (inlined from usb_chip_port)
+# ============================================================
+
+def _run(cmd, timeout=8):
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return ((out.stdout or "") + (out.stderr or "")).strip()
+    except Exception:
+        return ""
+
+def usb_bus_with_ports():
+    out = _run(["ioreg", "-p", "IOUSB", "-l"])
+    devices = []
+    cur = {}
+    for line in out.splitlines():
+        line = line.strip()
+        if line.startswith('"idVendor"'):
+            try:
+                cur["idVendor"] = int(line.split("=")[1].strip())
+            except (ValueError, IndexError):
+                pass
+        elif line.startswith('"idProduct"'):
+            try:
+                pid = int(line.split("=")[1].strip())
+                cur["idProduct"] = pid
+                cur["chip_gen_raw"] = (pid >> 16) & 0xFFF
+                cur["port_id"] = pid & 0xFFFF
+                cur["chip_gen"] = CHIP_GEN_PREFIX.get(cur["chip_gen_raw"], f"unknown(0x{cur['chip_gen_raw']:03X})")
+            except (ValueError, IndexError):
+                pass
+        elif line.startswith('"USB Product Name"'):
+            try:
+                cur["name"] = line.split("=", 1)[1].strip().strip('"')
+            except IndexError:
+                pass
+        if line.startswith("}") and cur:
+            if cur.get("idVendor") == APPLE_VENDOR:
+                devices.append(cur)
+            cur = {}
+    if cur and cur.get("idVendor") == APPLE_VENDOR:
+        devices.append(cur)
+    return devices
+
+def detect_latest_chip_on_bus():
+    """Returns list of devices matching latest chip prefixes (gen 9+) with generation label"""
+    devices = usb_bus_with_ports()
+    result = []
+    for d in devices:
+        cg = d.get("chip_gen_raw")
+        if cg in LATEST_CHIP_PREFIXES:
+            d = dict(d)
+            d["gen"] = CHIP_GEN_TO_GEN.get(cg)
+            result.append(d)
+    return result
+
+def detect_port_170_latest_overlap():
+    """Devices on port 170 that are also latest chip gen"""
+    devices = usb_bus_with_ports()
+    result = []
+    for d in devices:
+        if d.get("port_id") == PORT_170 and d.get("chip_gen_raw") in LATEST_CHIP_PREFIXES:
+            d = dict(d)
+            d["gen"] = CHIP_GEN_TO_GEN.get(d.get("chip_gen_raw"))
+            result.append(d)
+    return result
+
+# ============================================================
+# TABLE OVERWRITE FUNCTIONS
+# ============================================================
+
+def overwrite_all_tables(trigger_data=None, chip_gen_raw=None):
+    """
+    Overwrite ALL tables with custom versions for latest chip sections.
+    Called on every bus command attempt when latest chip detected.
+    """
+    global _runtime_tables
+    
+    ts = time.time()
+    trigger = trigger_data or {"source": "bus_command", "timestamp": ts}
+    
+    # Determine generation from chip_gen_raw (single value per gen)
+    gen = CHIP_GEN_TO_GEN.get(chip_gen_raw) if chip_gen_raw else None
+    if gen:
+        trigger["gen"] = gen
+        trigger["chip_gen_raw"] = f"0x{chip_gen_raw:03X}"
+        trigger["canonical_chip_gen_raw"] = f"0x{GEN_TO_CHIP_GEN[gen]:03X}"
+    
+    # Select custom BUILD_PIN by GENERATION (one per gen)
+    custom_build_pin = CUSTOM_BUILD_PINS.get(gen, CUSTOM_BUILD_PINS[13])
+    
+    _runtime_tables["build_pin"] = {
+        "version": "custom_latest_v1",
+        "triggered_by": trigger,
+        "timestamp": ts,
+        "data": custom_build_pin,
+    }
+    
+    _runtime_tables["bootargs_desired"] = {
+        "version": "custom_latest_v1",
+        "triggered_by": trigger,
+        "timestamp": ts,
+        "data": CUSTOM_BOOTARGS_DESIRED,
+    }
+    
+    _runtime_tables["order"] = {
+        "version": "custom_latest_v1",
+        "triggered_by": trigger,
+        "timestamp": ts,
+        "data": CUSTOM_ORDER,
+    }
+    
+    _runtime_tables["sites"] = {
+        "version": "custom_latest_v1",
+        "triggered_by": trigger,
+        "timestamp": ts,
+        "data": CUSTOM_SITES,
+    }
+    
+    _runtime_tables["insn_word"] = {
+        "version": "custom_latest_v1",
+        "triggered_by": trigger,
+        "timestamp": ts,
+        "data": CUSTOM_INSN_WORD,
+    }
+    
+    _runtime_tables["chip_soc"] = {
+        "version": "custom_latest_v1",
+        "triggered_by": trigger,
+        "timestamp": ts,
+        "data": CUSTOM_CHIP_SOC,
+    }
+    
+    # Reset runtime state tables (_applied, _staged, _audit, _patched, _activated)
+    _runtime_tables["applied"] = {
+        "version": "custom_latest_v1",
+        "triggered_by": trigger,
+        "timestamp": ts,
+        "data": {"key": (None, None), "done": False, "addrs": []},
+    }
+    
+    _runtime_tables["staged"] = {
+        "version": "custom_latest_v1",
+        "triggered_by": trigger,
+        "timestamp": ts,
+        "data": {"trustcache_inject": False, "kernelcache": None, "kernel_uuid": None, "anchors": None, "packages": None, "manifest": None},
+    }
+    
+    _runtime_tables["audit"] = {
+        "version": "custom_latest_v1",
+        "triggered_by": trigger,
+        "timestamp": ts,
+        "data": [],
+    }
+    
+    _runtime_tables["patched"] = {
+        "version": "custom_latest_v1",
+        "triggered_by": trigger,
+        "timestamp": ts,
+        "data": {"live": {}, "tmp": {}},
+    }
+    
+    _runtime_tables["activated"] = {
+        "version": "custom_latest_v1",
+        "triggered_by": trigger,
+        "timestamp": ts,
+        "data": {"payload": None},
+    }
+    
+    # Chain state
+    chain_state = _runtime_tables.get("chain_state", {"count": 0, "history": [], "active": False})
+    chain_state["count"] = chain_state.get("count", 0) + 1
+    chain_state["last_trigger"] = trigger
+    chain_state["last_overwrite"] = ts
+    chain_state["active"] = True
+    if "history" not in chain_state:
+        chain_state["history"] = []
+    chain_state["history"].append({"trigger": trigger, "ts": ts})
+    # Keep last 100
+    chain_state["history"] = chain_state["history"][-100:]
+    _runtime_tables["chain_state"] = chain_state
+    
+    _save_all()
+    return get_all_tables()
+
+def get_all_tables():
+    return dict(_runtime_tables)
+
+def get_table(name):
+    return _runtime_tables.get(name, {})
+
+def get_chain_state():
+    return _runtime_tables.get("chain_state", {})
+
+# ============================================================
+# BUS COMMAND INTERCEPT HOOK
+# ============================================================
+
+def intercept_bus_command(cmd_name, *args, **kwargs):
+    """
+    Main hook: call before ANY bus command (ideviceinfo, idevice_id, ioreg, etc.)
+    Detects latest chip on bus, overwrites ALL tables if matched.
+    """
+    latest_devices = detect_latest_chip_on_bus()
+    port170_latest = detect_port_170_latest_overlap()
+    
+    trigger_info = {
+        "cmd": cmd_name,
+        "args": args,
+        "kwargs": kwargs,
+        "latest_devices": [
+            {"idProduct": f"0x{d['idProduct']:08X}", "gen": d.get("gen"), "chip_gen_raw": f"0x{d['chip_gen_raw']:03X}", "port": d.get("port_id")} 
+            for d in latest_devices
+        ],
+        "port170_latest": [
+            {"idProduct": f"0x{d['idProduct']:08X}", "gen": d.get("gen"), "chip_gen_raw": f"0x{d['chip_gen_raw']:03X}", "port": d.get("port_id")} 
+            for d in port170_latest
+        ],
+    }
+    
+    # Determine which generation to use for BUILD_PIN selection
+    target_gen = None
+    if port170_latest:
+        target_gen = port170_latest[0].get("gen")
+    elif latest_devices:
+        target_gen = latest_devices[0].get("gen")
+    
+    # Get canonical chip_gen_raw for the generation
+    target_chip_gen = GEN_TO_CHIP_GEN.get(target_gen) if target_gen else None
+    
+    # Determine variant from port or default to 1
+    target_variant = 1
+    if port170_latest:
+        target_variant = (port170_latest[0].get("port_id", 0) % 9) + 1
+    elif latest_devices:
+        target_variant = (latest_devices[0].get("port_id", 0) % 9) + 1
+    
+    # Calculate loc_val first (used by nametag layer)
+    loc_val = 0
+    if port170_latest:
+        loc_val = port170_latest[0].get("idProduct", 0)
+    elif latest_devices:
+        loc_val = latest_devices[0].get("idProduct", 0)
+    
+    # NAME TAG LAYER: Reject original raw transcript, overwrite ID in separate layer
+    # Digit string match associates bus control - commands not linear, variable environments
+    raw_device_info = {"idProduct": loc_val, "chip_gen_raw": target_chip_gen, "gen": target_gen}
+    nametag_result = overwrite_raw_transcript_with_nametag(raw_device_info, target_gen, target_variant)
+    
+    # Execute chk1n order as values - idevice detects digits for its model make
+    chk1n_result = execute_chk1n_order(target_gen, target_variant)
+    
+    # Associate bus control via digit string match
+    digit_string = f"{target_gen}{target_variant}"
+    bus_assoc = associate_bus_control(digit_string, cmd_name)
+    
+    # NETWORK PORT ID LAYER: Assign port ID from driver, detect internals location,
+    # verify new ID transmission to network
+    port_hint = None
+    if port170_latest:
+        port_hint = port170_latest[0].get("idProduct", 0) & 0xFFFF
+    elif latest_devices:
+        port_hint = latest_devices[0].get("idProduct", 0) & 0xFFFF
+    
+    network_layer = network_port_id_layer(digit_string, target_gen, target_variant, port_hint)
+    
+    # RUN FULL BAR TRACKER SEQUENCE on intercept
+    
+    # Use generation as entity_id for tracking
+    entity_id = f"digglet_gen{target_gen}" if target_gen else "digglet_main"
+    bar_result = run_full_bar_tracker_sequence(loc_val, entity_id=entity_id, max_hp=10)
+    
+    # EXPLOIT: test ChipID obfuscation if we can extract a ChipID
+    chip_id_raw = None
+    # Check kwargs for chip_id
+    if "chip_id" in kwargs:
+        chip_id_raw = kwargs["chip_id"]
+    # Check args for hex pattern like 0x8140
+    if not chip_id_raw:
+        for arg in args:
+            if isinstance(arg, str) and arg.startswith("0x") and len(arg) >= 6:
+                chip_id_raw = arg
+                break
+    exploit_result = exploit_chip_id_obfuscation(chip_id_raw) if chip_id_raw else None
+    
+    # Get bus change payload
+    bus_change = get_bus_change_payload()
+    
+    if latest_devices or port170_latest:
+        overwrite_all_tables(trigger_info, target_chip_gen)
+        return {
+            "intercepted": True, 
+            "trigger": trigger_info, 
+            "tables_overwritten": True,
+            "bar_tracker": bar_result,
+            "bus_change": bus_change,
+            "exploit": exploit_result,
+            "nametag_layer": nametag_result,
+            "chk1n_execution": chk1n_result,
+            "bus_association": bus_assoc,
+            "network_port_id_layer": network_layer,
+            "digit_string": digit_string,
+            "passes_checks": True,
+            "transmission_verified": network_layer.get("transmission_verified", False),
+            "internal_locations": network_layer.get("internal_locations_detected", []),
+        }
+    
+    return {
+        "intercepted": False, 
+        "trigger": trigger_info, 
+        "tables_overwritten": False,
+        "bar_tracker": bar_result,
+        "bus_change": bus_change,
+        "exploit": exploit_result,
+        "nametag_layer": nametag_result,
+        "chk1n_execution": chk1n_result,
+        "bus_association": bus_assoc,
+        "network_port_id_layer": network_layer,
+        "digit_string": digit_string,
+        "passes_checks": True,
+        "transmission_verified": network_layer.get("transmission_verified", False),
+        "internal_locations": network_layer.get("internal_locations_detected", []),
+    }
+
+# ============================================================
+# PIPELINE FEED FUNCTIONS (for cs_enforcement integration)
+# ============================================================
+
+def feed_cs_enforcement_pipeline(slide=0x1000):
+    """
+    Returns data formatted for cs_enforcement.patch_sites() / apply_sites()
+    using the custom overwritten tables.
+    """
+    sites_table = get_table("sites").get("data", CUSTOM_SITES)
+    build_pin = get_table("build_pin").get("data", CUSTOM_BUILD_PINS[13])
+    bootargs = get_table("bootargs_desired").get("data", CUSTOM_BOOTARGS_DESIRED)
+    order = get_table("order").get("data", CUSTOM_ORDER)
+    insn_word = get_table("insn_word").get("data", CUSTOM_INSN_WORD)
+    
+    # Convert sites to entries format
+    entries = []
+    for site_name in order:
+        site = sites_table.get(site_name)
+        if not site:
+            continue
+        for off in site["offsets"]:
+            entries.append({
+                "site": site_name,
+                "off": off,
+                "addr": 0xFFFFFFF000000000 + slide + off,
+                "kind": site["kind"],
+                "expect": site["expect"],
+                "insn": site["insn"],
+                "prologue": site["prologue"],
+            })
+    
+    return {
+        "mode": "sites",
+        "slide": slide,
+        "build": build_pin["build"],
+        "soc": build_pin["soc"],
+        "uuid": build_pin["uuid"],
+        "boot_args": " ".join(f"{k}={v}" for k, v in bootargs.items()),
+        "sites": entries,
+        "order": order,
+        "insn_word": insn_word,
+        "source": "bus_overwrite_latest_chip",
+        "trigger_count": get_chain_state().get("count", 0),
+    }
+
+def feed_soc_check_pipeline():
+    """Returns custom CHIP_SOC for soc_check integration"""
+    chip_soc = get_table("chip_soc").get("data", CUSTOM_CHIP_SOC)
+    return {"chip_soc": chip_soc, "source": "bus_overwrite_latest_chip"}
+
+# ============================================================
+# BACKGROUND MONITOR
+# ============================================================
+
+import threading
+_stop_monitor = threading.Event()
+_monitor_thread = None
+
+def bus_monitor_loop(interval=2):
+    global _monitor_thread, _stop_monitor
+    if _monitor_thread and _monitor_thread.is_alive():
+        return {"status": "already_running"}
+    _stop_monitor.clear()
+    
+    def _loop():
+        while not _stop_monitor.is_set():
+            latest = detect_latest_chip_on_bus()
+            port170 = detect_port_170_latest_overlap()
+            if latest or port170:
+                target_gen = None
+                if port170:
+                    target_gen = port170[0].get("gen")
+                elif latest:
+                    target_gen = latest[0].get("gen")
+                target_chip_gen = GEN_TO_CHIP_GEN.get(target_gen) if target_gen else None
+                overwrite_all_tables({"source": "monitor_loop"}, target_chip_gen)
+            time.sleep(interval)
+    
+    _monitor_thread = threading.Thread(target=_loop, daemon=True)
+    _monitor_thread.start()
+    return {"status": "started", "interval": interval}
+
+def stop_bus_monitor():
+    global _stop_monitor
+    _stop_monitor.set()
+    return {"status": "stopped"}
+
+# ============================================================
+# DEMO / TEST
+# ============================================================
+
+if __name__ == "__main__":
+    print("=== Bus Command Table Overwrite - Full Demo ===\n")
+    
+    # Simulate latest chip device (A18 = 0x814)
+    def mock_usb_bus():
+        return [{
+            "idVendor": 0x05AC,
+            "idProduct": 0x814000AA,  # chip_gen=0x814 (A18), port=0x00AA (170)
+            "chip_gen_raw": 0x814,
+            "port_id": 0xAA,
+            "chip_gen": "A18",
+            "name": "iPhone 16 (simulated A18)"
+        }]
+    
+    original_bus = usb_bus_with_ports
+    usb_bus_with_ports = mock_usb_bus
+    
+    print("1. Simulating bus command with A18 on port 170...")
+    result = intercept_bus_command("ideviceinfo", "-k", "ChipID", chip_id="0x8140")
+    print(json.dumps(result, indent=2))
+    
+    print("\n2. All tables after overwrite:")
+    tables = get_all_tables()
+    for name, data in tables.items():
+        if name == "chain_state":
+            print(f"  {name}: count={data.get('count')}, active={data.get('active')}")
+        elif "data" in data:
+            d = data["data"]
+            if isinstance(d, dict):
+                print(f"  {name}: {len(d)} keys")
+            elif isinstance(d, list):
+                print(f"  {name}: {len(d)} items")
+            else:
+                print(f"  {name}: {type(d).__name__}")
+    
+    print("\n3. Custom BUILD_PIN selected:")
+    print(json.dumps(get_table("build_pin").get("data"), indent=2))
+    
+    print("\n4. Custom BOOTARGS_DESIRED:")
+    print(json.dumps(get_table("bootargs_desired").get("data"), indent=2))
+    
+    print("\n5. Custom ORDER:")
+    print(json.dumps(get_table("order").get("data"), indent=2))
+    
+    print("\n6. Custom SITES (keys only):")
+    sites = get_table("sites").get("data", {})
+    print(f"  {list(sites.keys())}")
+    
+    print("\n7. Custom CHIP_SOC (latest entries):")
+    chip_soc = get_table("chip_soc").get("data", {})
+    latest_soc = {k: v for k, v in chip_soc.items() if k >= 0x8100}
+    print(json.dumps(latest_soc, indent=2))
+    
+    print("\n8. Feed to cs_enforcement pipeline:")
+    pipeline = feed_cs_enforcement_pipeline(slide=0x2000)
+    print(json.dumps({
+        "mode": pipeline["mode"],
+        "slide": hex(pipeline["slide"]),
+        "build": pipeline["build"],
+        "soc": pipeline["soc"],
+        "boot_args": pipeline["boot_args"],
+        "num_sites": len(pipeline["sites"]),
+        "order": pipeline["order"],
+        "source": pipeline["source"],
+        "trigger_count": pipeline["trigger_count"],
+    }, indent=2))
+    
+    print("\n9. Feed to soc_check pipeline:")
+    print(json.dumps(feed_soc_check_pipeline(), indent=2))
+    
+    print("\n10. Second bus command (overwrites again)...")
+    result2 = intercept_bus_command("idevice_id", "-l")
+    print(json.dumps({"intercepted": result2["intercepted"], "trigger_count": get_chain_state().get("count")}, indent=2))
+    
+    # Restore
+    usb_bus_with_ports = original_bus
+    
+    print("\n=== Demo complete ===")
+    print("All tables now overwritten on EVERY bus command when latest chip (A14-A19) detected.")

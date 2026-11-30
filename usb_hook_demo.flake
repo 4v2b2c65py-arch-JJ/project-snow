@@ -1,0 +1,223 @@
+# Demo: simulate port 170 + gen 8 device to show full chain overwrite
+# Self-contained: inlines the hook logic
+
+import json
+import time
+import subprocess
+
+# --- Inlined from usb_chip_port.flake ---
+APPLE_VENDOR = 0x05AC
+CHIP_GEN_PREFIX = {
+    0x896: "A7", 0x800: "A8", 0x801: "A9/A10/A11", 0x802: "A12",
+    0x803: "A13", 0x810: "A14", 0x811: "A15", 0x812: "A16",
+    0x813: "A17", 0x814: "A18", 0x816: "A19",
+}
+PORT_170 = 0xAA
+
+def _run(cmd, timeout=8):
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return ((out.stdout or "") + (out.stderr or "")).strip()
+    except Exception:
+        return ""
+
+def usb_bus_with_ports():
+    out = _run(["ioreg", "-p", "IOUSB", "-l"])
+    devices = []
+    cur = {}
+    for line in out.splitlines():
+        line = line.strip()
+        if line.startswith('"idVendor"'):
+            try:
+                cur["idVendor"] = int(line.split("=")[1].strip())
+            except (ValueError, IndexError):
+                pass
+        elif line.startswith('"idProduct"'):
+            try:
+                pid = int(line.split("=")[1].strip())
+                cur["idProduct"] = pid
+                cur["chip_gen_raw"] = (pid >> 16) & 0xFFF
+                cur["port_id"] = pid & 0xFFFF
+                cur["chip_gen"] = CHIP_GEN_PREFIX.get(cur["chip_gen_raw"], f"unknown(0x{cur['chip_gen_raw']:03X})")
+            except (ValueError, IndexError):
+                pass
+        elif line.startswith('"USB Product Name"'):
+            try:
+                cur["name"] = line.split("=", 1)[1].strip().strip('"')
+            except IndexError:
+                pass
+        if line.startswith("}") and cur:
+            if cur.get("idVendor") == APPLE_VENDOR:
+                devices.append(cur)
+            cur = {}
+    if cur and cur.get("idVendor") == APPLE_VENDOR:
+        devices.append(cur)
+    return devices
+
+def isolate_port_170(devices):
+    return [d for d in devices if d.get("port_id") == PORT_170]
+
+def gen8_chip_series(devices):
+    gen8_prefixes = {0x800, 0x801, 0x802, 0x803}
+    return [d for d in devices if d.get("chip_gen_raw") in gen8_prefixes]
+
+def port_170_gen8_overlap(devices):
+    port170 = isolate_port_170(devices)
+    gen8 = gen8_chip_series(devices)
+    port170_ids = {d.get("idProduct") for d in port170}
+    gen8_ids = {d.get("idProduct") for d in gen8}
+    overlap_ids = port170_ids & gen8_ids
+    return [d for d in devices if d.get("idProduct") in overlap_ids]
+
+# --- Inlined from usb_hook.flake ---
+PATCH_TABLE_PATH = "/Users/jjmarte/Documents/menos/christmas_code/usb_patch_table.json"
+CHAIN_STATE_PATH = "/Users/jjmarte/Documents/menos/christmas_code/usb_chain_state.json"
+
+CUSTOM_CHAIN = {
+    "trigger": "port_170_gen8_overlap",
+    "action": "overwrite_patch_table",
+    "patches": [
+        {"site": "amfi_cs_enforcement_disable", "off": 0x1a300, "insn": "b", "forced": True},
+        {"site": "amfi_cs_enforcement_disable", "off": 0x1a340, "insn": "b", "forced": True},
+        {"site": "csr_get_active_config", "off": 0x2c000, "insn": "mov w0,#1", "forced": True},
+        {"site": "proc_csflags_exec_mach_imgact", "off": 0x2c100, "insn": "b", "forced": True},
+        {"site": "amfi_trust_cache_cs_find_blob", "off": 0x1a400, "insn": "mov w0,#1", "forced": True},
+        {"site": "amfi_enabled", "off": 0x1a500, "insn": "mov w0,#1", "forced": True},
+        {"site": "amfi_cs_enforcement_mpo", "off": 0x1a2b0, "insn": "mov w0,#1", "forced": True},
+    ],
+    "bootargs": "cs_enforcement_disable=1 amfi=0x80 amfi_get_out_of_my_way=1",
+    "slide": 0x1000,
+}
+
+_patch_table = {}
+_chain_state = {"last_trigger": None, "count": 0, "active": False}
+
+def _load_patch_table():
+    global _patch_table
+    try:
+        with open(PATCH_TABLE_PATH) as f:
+            _patch_table = json.load(f)
+    except FileNotFoundError:
+        _patch_table = {}
+
+def _save_patch_table():
+    with open(PATCH_TABLE_PATH, "w") as f:
+        json.dump(_patch_table, f, indent=2)
+
+def _load_chain_state():
+    global _chain_state
+    try:
+        with open(CHAIN_STATE_PATH) as f:
+            _chain_state = json.load(f)
+    except FileNotFoundError:
+        _chain_state = {"last_trigger": None, "count": 0, "active": False}
+
+def _save_chain_state():
+    with open(CHAIN_STATE_PATH, "w") as f:
+        json.dump(_chain_state, f, indent=2)
+
+_load_patch_table()
+_load_chain_state()
+
+def overwrite_patch_table(trigger_data=None):
+    global _patch_table, _chain_state
+    _patch_table = {
+        "version": "custom_chain_v1",
+        "triggered_by": trigger_data or "unknown",
+        "timestamp": time.time(),
+        "chain": CUSTOM_CHAIN,
+        "entries": {f"{p['site']}:0x{p['off']:x}": p for p in CUSTOM_CHAIN["patches"]},
+    }
+    _save_patch_table()
+    _chain_state.update({
+        "last_trigger": trigger_data,
+        "count": _chain_state.get("count", 0) + 1,
+        "active": True,
+        "last_overwrite": time.time(),
+    })
+    _save_chain_state()
+    return _patch_table
+
+def get_patch_table():
+    return _patch_table
+
+def get_chain_state():
+    return _chain_state
+
+def intercept_device_command(cmd_name, *args, **kwargs):
+    devices = usb_bus_with_ports()
+    overlap = port_170_gen8_overlap(devices)
+    if overlap:
+        trigger = {
+            "cmd": cmd_name,
+            "args": args,
+            "matched_devices": [{"idProduct": f"0x{d['idProduct']:08X}", "chip_gen": d.get("chip_gen"), "port": d.get("port_id")} for d in overlap],
+        }
+        overwrite_patch_table(trigger)
+        return {"intercepted": True, "trigger": trigger, "patch_table": get_patch_table()}
+    return {"intercepted": False, "patch_table": get_patch_table()}
+
+def feed_main_pipeline():
+    if not _patch_table.get("chain"):
+        return {"error": "no custom chain active"}
+    chain = _patch_table["chain"]
+    return {
+        "mode": "sites",
+        "slide": chain["slide"],
+        "boot_args": chain["bootargs"],
+        "sites": chain["patches"],
+        "source": "usb_hook_custom_chain",
+        "trigger_count": _chain_state.get("count", 0),
+    }
+
+# --- Demo ---
+print("=== USB Hook Chain Overwrite Demo ===\n")
+
+# Monkey-patch usb_bus_with_ports to simulate matching device
+original_usb_bus = usb_bus_with_ports
+
+def mock_usb_bus():
+    return [{
+        "idVendor": 0x05AC,
+        "idProduct": 0x800000AA,  # chip_gen=0x800 (A8), port=0x00AA (170)
+        "chip_gen_raw": 0x800,
+        "port_id": 0xAA,
+        "chip_gen": "A8",
+        "name": "iPhone (simulated)"
+    }]
+
+print("1. Simulating device command with port 170 + gen 8 match...")
+usb_bus_with_ports = mock_usb_bus
+
+result = intercept_device_command("ideviceinfo", "-k", "ChipID")
+print(json.dumps(result, indent=2))
+
+print("\n2. Patch table after overwrite:")
+print(json.dumps(get_patch_table(), indent=2))
+
+print("\n3. Chain state:")
+print(json.dumps(get_chain_state(), indent=2))
+
+print("\n4. Feeding to main pipeline (cs_enforcement format):")
+pipeline_data = feed_main_pipeline()
+print(json.dumps(pipeline_data, indent=2))
+
+print("\n5. Simulating second device command (overwrites again)...")
+result2 = intercept_device_command("ideviceinfo", "-k", "ProductType")
+print(json.dumps(result2, indent=2))
+
+print("\n6. Chain state after second overwrite:")
+print(json.dumps(get_chain_state(), indent=2))
+
+print("\n7. Patch table entries (ready for cs_enforcement.patch_sites):")
+table = get_patch_table()
+if table.get("entries"):
+    for k, v in table["entries"].items():
+        print(f"  {k}: {v}")
+
+# Restore
+usb_bus_with_ports = original_usb_bus
+
+print("\n=== Demo complete ===")
+print("The hook now overwrites the patch table on EVERY device command attempt")
+print("when a port 170 + gen 8 device is detected on the USB bus.")

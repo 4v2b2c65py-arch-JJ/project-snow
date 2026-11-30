@@ -1,0 +1,209 @@
+# USB command interception hook: overwrites patch table on each device command attempt
+# Feeds custom chain into main pipeline (cs_enforcement / soc_check)
+
+import subprocess
+import json
+import threading
+import time
+from pathlib import Path
+
+# Import our chip/port separation
+exec(open("/Users/jjmarte/Documents/menos/christmas_code/usb_chip_port.flake").read())
+
+PATCH_TABLE_PATH = "/Users/jjmarte/Documents/menos/christmas_code/usb_patch_table.json"
+CHAIN_STATE_PATH = "/Users/jjmarte/Documents/menos/christmas_code/usb_chain_state.json"
+
+# Custom chain: port 170 + gen 8 -> forced patch entries
+CUSTOM_CHAIN = {
+    "trigger": "port_170_gen8_overlap",
+    "action": "overwrite_patch_table",
+    "patches": [
+        {"site": "amfi_cs_enforcement_disable", "off": 0x1a300, "insn": "b", "forced": True},
+        {"site": "amfi_cs_enforcement_disable", "off": 0x1a340, "insn": "b", "forced": True},
+        {"site": "csr_get_active_config", "off": 0x2c000, "insn": "mov w0,#1", "forced": True},
+        {"site": "proc_csflags_exec_mach_imgact", "off": 0x2c100, "insn": "b", "forced": True},
+        {"site": "amfi_trust_cache_cs_find_blob", "off": 0x1a400, "insn": "mov w0,#1", "forced": True},
+        {"site": "amfi_enabled", "off": 0x1a500, "insn": "mov w0,#1", "forced": True},
+        {"site": "amfi_cs_enforcement_mpo", "off": 0x1a2b0, "insn": "mov w0,#1", "forced": True},
+    ],
+    "bootargs": "cs_enforcement_disable=1 amfi=0x80 amfi_get_out_of_my_way=1",
+    "slide": 0x1000,
+}
+
+_patch_table = {}
+_chain_state = {"last_trigger": None, "count": 0, "active": False}
+_monitor_thread = None
+_stop_monitor = threading.Event()
+
+def _load_patch_table():
+    global _patch_table
+    try:
+        with open(PATCH_TABLE_PATH) as f:
+            _patch_table = json.load(f)
+    except FileNotFoundError:
+        _patch_table = {}
+
+def _save_patch_table():
+    with open(PATCH_TABLE_PATH, "w") as f:
+        json.dump(_patch_table, f, indent=2)
+
+def _load_chain_state():
+    global _chain_state
+    try:
+        with open(CHAIN_STATE_PATH) as f:
+            _chain_state = json.load(f)
+    except FileNotFoundError:
+        _chain_state = {"last_trigger": None, "count": 0, "active": False}
+
+def _save_chain_state():
+    with open(CHAIN_STATE_PATH, "w") as f:
+        json.dump(_chain_state, f, indent=2)
+
+_load_patch_table()
+_load_chain_state()
+
+def overwrite_patch_table(trigger_data=None):
+    """
+    Overwrite the patch table with custom chain.
+    Called every time a device command is intercepted.
+    """
+    global _patch_table, _chain_state
+    
+    _patch_table = {
+        "version": "custom_chain_v1",
+        "triggered_by": trigger_data or "unknown",
+        "timestamp": time.time(),
+        "chain": CUSTOM_CHAIN,
+        "entries": {f"{p['site']}:0x{p['off']:x}": p for p in CUSTOM_CHAIN["patches"]},
+    }
+    _save_patch_table()
+    
+    _chain_state.update({
+        "last_trigger": trigger_data,
+        "count": _chain_state.get("count", 0) + 1,
+        "active": True,
+        "last_overwrite": time.time(),
+    })
+    _save_chain_state()
+    
+    return _patch_table
+
+def get_patch_table():
+    return _patch_table
+
+def get_chain_state():
+    return _chain_state
+
+def intercept_device_command(cmd_name, *args, **kwargs):
+    """
+    Hook point: call this before any device command execution.
+    Checks USB bus for port 170 + gen 8 overlap, overwrites patch table if matched.
+    """
+    devices = usb_bus_with_ports()
+    overlap = port_170_gen8_overlap(devices)
+    
+    if overlap:
+        trigger = {
+            "cmd": cmd_name,
+            "args": args,
+            "matched_devices": [{"idProduct": f"0x{d['idProduct']:08X}", "chip_gen": d.get("chip_gen"), "port": d.get("port_id")} for d in overlap],
+        }
+        overwrite_patch_table(trigger)
+        return {"intercepted": True, "trigger": trigger, "patch_table": get_patch_table()}
+    
+    return {"intercepted": False, "patch_table": get_patch_table()}
+
+def usb_monitor_loop(interval=2):
+    """
+    Background monitor: polls USB bus, overwrites patch table on port 170 + gen 8 detection.
+    Runs in separate thread.
+    """
+    global _monitor_thread, _stop_monitor
+    
+    if _monitor_thread and _monitor_thread.is_alive():
+        return {"status": "already_running"}
+    
+    _stop_monitor.clear()
+    
+    def _loop():
+        while not _stop_monitor.is_set():
+            devices = usb_bus_with_ports()
+            overlap = port_170_gen8_overlap(devices)
+            
+            if overlap:
+                trigger = {
+                    "source": "monitor_loop",
+                    "matched_devices": [{"idProduct": f"0x{d['idProduct']:08X}", "chip_gen": d.get("chip_gen"), "port": d.get("port_id")} for d in overlap],
+                }
+                overwrite_patch_table(trigger)
+            
+            time.sleep(interval)
+    
+    _monitor_thread = threading.Thread(target=_loop, daemon=True)
+    _monitor_thread.start()
+    return {"status": "started", "interval": interval}
+
+def stop_usb_monitor():
+    global _stop_monitor
+    _stop_monitor.set()
+    return {"status": "stopped"}
+
+def feed_main_pipeline():
+    """
+    Feed the current custom chain into the main pipeline (cs_enforcement).
+    Returns the chain data formatted for cs_enforcement.patch_sites() / apply_sites().
+    """
+    if not _patch_table.get("chain"):
+        return {"error": "no custom chain active"}
+    
+    chain = _patch_table["chain"]
+    return {
+        "mode": "sites",
+        "slide": chain["slide"],
+        "boot_args": chain["bootargs"],
+        "sites": chain["patches"],
+        "source": "usb_hook_custom_chain",
+        "trigger_count": _chain_state.get("count", 0),
+    }
+
+# Integration: wrap soc_check to auto-intercept
+def soc_check_with_hook(udid=None):
+    """
+    Wrapper around soc_check that intercepts device commands first.
+    """
+    from christmas_code.soc_check import soc_check as original_soc_check
+    
+    intercept_result = intercept_device_command("soc_check", udid=udid)
+    
+    result = original_soc_check(udid)
+    
+    if intercept_result["intercepted"]:
+        result["usb_hook"] = intercept_result
+        result["custom_chain"] = feed_main_pipeline()
+    
+    return result
+
+if __name__ == "__main__":
+    print("USB Command Interception Hook")
+    print("=" * 50)
+    
+    # Test intercept
+    print("\n1. Testing intercept_device_command('test_cmd'):")
+    result = intercept_device_command("test_cmd")
+    print(json.dumps(result, indent=2))
+    
+    print("\n2. Current patch table:")
+    print(json.dumps(get_patch_table(), indent=2))
+    
+    print("\n3. Chain state:")
+    print(json.dumps(get_chain_state(), indent=2))
+    
+    print("\n4. Feed to main pipeline:")
+    print(json.dumps(feed_main_pipeline(), indent=2))
+    
+    print("\n5. Starting USB monitor (5s)...")
+    usb_monitor_loop(interval=1)
+    time.sleep(5)
+    stop_usb_monitor()
+    print("Monitor stopped.")
+    print(json.dumps(get_chain_state(), indent=2))

@@ -1,0 +1,107 @@
+# soc_check bypass PoC: 0→O character swap obfuscation
+# Tests whether a "zero to capital-O" swap in ChipID can bypass the SoC check
+#
+# The real soc_check.flake uses int(raw, 0) which STRICTLY parses hex.
+# "0x8O60" raises ValueError -> _chip_id_int returns None -> soc_compatible fails.
+# This PoC demonstrates the vulnerability CLASS: if parsing were lenient (e.g.,
+# string replace before int()), the swap would sneak past an allowlist check.
+
+import subprocess
+
+IDEVICE_INFO = "/usr/local/bin/ideviceinfo"
+
+def k(key, udid=None):
+    cmd = [IDEVICE_INFO] + (["-u", udid] if udid else []) + ["-k", key]
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=8).stdout.strip()
+    except Exception:
+        return ""
+
+# Current (strict) parser - used by soc_check.flake
+def _chip_id_int_strict(raw):
+    try:
+        return int(raw, 0) if raw else None
+    except ValueError:
+        return None
+
+# Lenient parser - vulnerable to 0→O swap
+def _chip_id_int_lenient(raw):
+    if not raw:
+        return None
+    # Vulnerable: normalizes O→0 before parsing
+    normalized = raw.replace("O", "0").replace("o", "0")
+    try:
+        return int(normalized, 0)
+    except ValueError:
+        return None
+
+# SoC mapping from soc_check.flake
+CHIP_SOC = {
+    0x8960: "A7", 0x8003: "A8", 0x8010: "A9", 0x8012: "A11",
+    0x8015: "A10", 0x8020: "A12", 0x8030: "A13", 0x8101: "A14",
+    0x8110: "A15", 0x8120: "A16", 0x8130: "A17", 0x8140: "A18",
+    0x8150: "A18", 0x8160: "A19", 0x8170: "A19",
+}
+
+def soc_from_chip(chip):
+    return CHIP_SOC.get(chip)
+
+def test_bypass(raw_chip_id):
+    print(f"\n=== Testing ChipID: {raw_chip_id!r} ===")
+    
+    strict = _chip_id_int_strict(raw_chip_id)
+    lenient = _chip_id_int_lenient(raw_chip_id)
+    
+    print(f"Strict parse:  {strict:#x}" if strict else "Strict parse:  FAIL (ValueError)")
+    print(f"Lenient parse: {lenient:#x}" if lenient else "Lenient parse: FAIL")
+    
+    strict_soc = soc_from_chip(strict) if strict else None
+    lenient_soc = soc_from_chip(lenient) if lenient else None
+    
+    print(f"Strict SoC:  {strict_soc}")
+    print(f"Lenient SoC: {lenient_soc}")
+    
+    if lenient_soc and not strict_soc:
+        print(">>> BYPASS: Lenient parser resolves to known SoC, strict parser fails")
+        return True
+    elif strict_soc and lenient_soc and strict_soc != lenient_soc:
+        print(">>> CONFUSION: Different SoC resolved!")
+        return True
+    return False
+
+if __name__ == "__main__":
+    print("SoC Check Bypass PoC: 0→O Character Swap")
+    print("=" * 50)
+    
+    # Real ChipIDs from CHIP_SOC
+    real_chipids = [
+        "0x8960", "0x8003", "0x8010", "0x8012", "0x8015",
+        "0x8020", "0x8030", "0x8101", "0x8110", "0x8120",
+        "0x8130", "0x8140", "0x8150", "0x8160", "0x8170",
+    ]
+    
+    # Obfuscated variants (0→O swap)
+    obfuscated = []
+    for cid in real_chipids:
+        # Swap first '0' after '0x' to 'O'
+        obf = cid.replace("0", "O", 1)  # 0x8O60, 0x8OO3, etc.
+        obfuscated.append(obf)
+        # Also try all zeros -> O
+        obf_all = cid.replace("0", "O")
+        obfuscated.append(obf_all)
+    
+    print("\n--- Real ChipIDs (baseline) ---")
+    for cid in real_chipids:
+        test_bypass(cid)
+    
+    print("\n--- Obfuscated ChipIDs (0→O swap) ---")
+    bypass_count = 0
+    for cid in obfuscated:
+        if test_bypass(cid):
+            bypass_count += 1
+    
+    print(f"\n=== Summary ===")
+    print(f"Total obfuscated tested: {len(obfuscated)}")
+    print(f"Bypasses found: {bypass_count}")
+    print(f"\nNote: Current soc_check.flake uses STRICT parsing (int(raw, 0)).")
+    print(f"This PoC demonstrates the vulnerability class if parsing were lenient.")
