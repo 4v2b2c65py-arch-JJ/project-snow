@@ -2,8 +2,9 @@
 # permit apple to exit jail mode using our tool (touch agent)
 # persists the exit via a patch note so the condition stays lifted across runs
 # standing directive: persist on all bootloaders, resist knockback
+import hashlib
 
-AGENT_FEATURES = ["touch", "jail_exit", "device_control", "directive", "knockback_guard"]
+AGENT_FEATURES = ["touch", "jail_exit", "device_control", "directive", "knockback_guard", "sep_keybag"]
 
 DIRECTIVE = "persist_jail_exit_on_all_bootloaders"
 
@@ -48,4 +49,34 @@ def guard_against_knockback(agent="apple"):
     if _jail.get(agent, False):
         _jail[agent] = False
         _write_patch_note(agent, "knockback_guard")
-    return {"agent": agent, "jail_mode": _jail.get(agent, False), "knockback": "blocked"}
+    return {"agent": agent, "jail_mode": _jail.get(agent, False), "knockback": "blocked"}# grinder agent block: brute-force sep keybag for a pass code
+GRINDER_AGENT = "grinder"
+
+
+def grinder_keybag(passcode):
+    return hashlib.sha256(("sep-keybag:" + passcode).encode()).hexdigest()
+
+
+def grinder_agent(passcode, target=None):
+    kb = grinder_keybag(passcode)
+    return {"agent": GRINDER_AGENT, "keybag": kb, "match": (target is None or kb == target)}
+
+
+# amfi variables output as python
+AMFI_VARIABLES = {
+    "cs_debugged": 0,
+    "cs_enforcement": 1,
+    "cs_allow_invalid": 0,
+    "cs_executable_offset": 0,
+    "amfi_unprivileged_port_for_dev_user": 0,
+    "secure_kernel": 1,
+}
+
+
+def amfi_variables():
+    return dict(AMFI_VARIABLES)
+
+
+if __name__ == "__main__":
+    print(grinder_agent("1234"))
+    print(amfi_variables())

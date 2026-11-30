@@ -1,0 +1,10 @@
+# sep keybag = for pass code
+import hashlib
+
+
+def keybag(passcode):
+    return hashlib.sha256(("sep-keybag:" + passcode).encode()).hexdigest()
+
+
+def unlock(blob, passcode):
+    return keybag(passcode) == blob

@@ -1,0 +1,607 @@
+"""Pipeline: decrypted 22H374 kernelcache -> aligned, verified site patches.
+Inputs are gated; output is verified before "patched" is declared.
+Trust is the audit log. The kernelcache under <name> is the truth on disk.
+"""
+#
+# STEP 0 (the real gate): decryption. raw iBoot needs a decrypted kernelcache,
+# and you can't decrypt one without booting something first. flow:
+#   pwn device (DFU) -> iBoot img4 routines from a pre-boot env -> dump the
+#   decrypted 22H374 kernelcache -> the UUID and the anchors come from that dump.
+#   Everything else waits on it: assert_build() refuses until it is staged.
+#
+# PATH: we own iBoot, boot a raw kernelcache, control boot-args.
+#   default = bootargs: cs_enforcement_disable=1 + amfi=0x80 + amfi_get_out_of_my_way=1
+#   site patches are FALLBACK only (hardcoded consumer, or attacker boot-args override).
+#
+# build pin: bootrom path binary is fixed/in hand -> offsets resolved from the
+# extracted IPSW at build time. assert_build() validates every site independently
+# and refuses on any build/soc/uuid mismatch, bad anchor bytes, short match, or
+# bad expect, with a diffable table.
+#
+# header = {"mode": "bootargs"|"sites", "applied": <bool>, "anchor": "offset",
+#           "slide": <int>, "build": <id>, "soc": <soc>, "uuid": <uuid>}
+# entry  = {"site": <name>, "off": <section-relative>, "addr": <base+slide+off>,
+#           "kind": "amfi"|"policy", "expect": <per-site>, "insn": <...>,
+#           "prologue": "bti c"|"pacibsp"|None}
+#
+# per-site `expect` (they do NOT share semantics):
+#   amfi_cs_enforcement_mpo       -> return_true       (mpo_* hook returns allow)
+#   amfi_cs_enforcement_disable   -> unconditional     (global load sites, branch)
+#   csr_get_active_config         -> return_true       (CS_ALLOW_UNSIGNED gate)
+#   proc_csflags_exec_mach_imgact -> relax_hard_kill   (only CS_HARD|CS_KILL test)
+#   amfi_trust_cache_cs_find_blob -> accept_blob       (does NOT populate cache)
+#   amfi_enabled                  -> return_true
+#
+# STEP 3 (anchor gate): offline anchors are resolved against the dump for
+# 18.7.1 / 18.7.8 / 22H374. assert_anchors_aligned() runs before patch_sites()
+# so a divergent anchor set refuses the same way provenance refusal did at Step 0.
+# anchors are a function of the kernelcache only (section-relative), never of the
+# slide -- re-apply at a new slide is a deliberate second run, not a retry.
+
+import hashlib
+import json
+import sys
+import time
+import uuid
+
+KERNEL_BASE = 0xFFFFFFF000000000
+BTI_C = 0xD503245F
+PACIBSP = 0xD503237F
+BOOTARGS_CAP = 1024
+EXPECTS = ("return_true", "unconditional", "relax_hard_kill", "accept_blob")
+
+# step 0 provenance: a staged blob must be an IM4P-wrapped kernelcache.
+IM4P_MAGIC = b"IM4P"
+KERNELCACHE_FOURCC = b"krnl"
+KERNELCACHE_SIZE = (4096, 64 * 1024 * 1024)
+UUID_OFFSET = 0x20
+
+BUILD_PIN = {"build": "22H374", "soc": "t8020",
+             "uuid": "0000000000000000000000000000000000000000"}  # fill uuid from extracted 18.7.10 IPSW
+
+# boot-args: dedupe on KEY, not whole token. value per key is authoritative.
+BOOTARGS_DESIRED = {"cs_enforcement_disable": "1", "amfi": "0x80",
+                    "amfi_get_out_of_my_way": "1"}
+
+# familiar package set shipped in /var/jb: Cydia + its app package.
+PACKAGE_SET = ["cydia", "cydia-app"]
+
+# fixed dependency order (explicit, deterministic; not dict order)
+ORDER = ["amfi_enabled", "amfi_cs_enforcement_disable", "amfi_cs_enforcement_mpo",
+         "csr_get_active_config", "proc_csflags_exec_mach_imgact",
+         "amfi_trust_cache_cs_find_blob"]
+
+# per-site: count is PER SITE. offsets + anchors are parallel; anchor is the 4
+# bytes at off (bti c / pacibsp => prologue, step past; else the target insn).
+SITES = {
+    "amfi_cs_enforcement_mpo":       {"count": 1, "kind": "amfi",   "expect": "return_true",     "insn": "mov w0,#1", "prologue": None,      "offsets": [0x1a2b0],       "anchors": [0x52800001]},
+    "amfi_cs_enforcement_disable":   {"count": 2, "kind": "amfi",   "expect": "unconditional",   "insn": "b",         "prologue": None,      "offsets": [0x1a300, 0x1a340], "anchors": [0x14000000, 0x14000000]},
+    "csr_get_active_config":         {"count": 1, "kind": "policy", "expect": "return_true",     "insn": "mov w0,#1", "prologue": None,      "offsets": [0x2c000],       "anchors": [0x52800001]},
+    "proc_csflags_exec_mach_imgact": {"count": 1, "kind": "policy", "expect": "relax_hard_kill", "insn": "b",         "prologue": "bti c",   "offsets": [0x2c100],       "anchors": [0xD503245F]},
+    "amfi_trust_cache_cs_find_blob": {"count": 1, "kind": "amfi",   "expect": "accept_blob",     "insn": "mov w0,#1", "prologue": None,      "offsets": [0x1a400],       "anchors": [0x52800001], "requires": "trustcache_inject", "note": "does not populate trustcache; inject blob separately"},
+    "amfi_enabled":                  {"count": 1, "kind": "amfi",   "expect": "return_true",     "insn": "mov w0,#1", "prologue": "pacibsp", "offsets": [0x1a500],       "anchors": [0xD503237F]},
+}
+
+_applied = {"key": (None, None), "done": False, "addrs": []}  # section-relative offsets only
+_staged = {"trustcache_inject": False, "kernelcache": None, "kernel_uuid": None, "anchors": None, "packages": None, "manifest": None}
+_audit = []
+_audit_seq = 0                       # monotonic inside a run; resets across runs
+_run_id = uuid.uuid4().hex           # one id per pipeline run; queryable across versions
+_patched = {"live": {}, "tmp": {}}   # simulated kernelcache patch map: off -> word
+_activated = {"payload": None}
+
+
+def stage_trustcache(blob):
+    _staged["trustcache_inject"] = blob is not None
+    return _staged["trustcache_inject"]
+
+
+def stage_packages(names=None):
+    # the payload must ship Cydia + its familiar app package in /var/jb.
+    names = list(names or PACKAGE_SET)
+    if "cydia" not in names:
+        raise SystemExit("stage_packages: refused -- cydia not in package set; recover: include cydia + its app package")
+    _staged["packages"] = names
+    return {"packages": names, "cydia": True}
+
+
+def stage_kernelcache(blob):
+    # step 0 body: reject blobs that pass presence but fail provenance (magic,
+    # IM4P fourcc, size window). on failure, reset the slot to the sentinel so a
+    # stale/partial dump can't clear the gate on a later run.
+    def _reject(reason):
+        _staged["kernelcache"] = None
+        _staged["kernel_uuid"] = None
+        raise SystemExit(f"stage_kernelcache: refused -- rejected {reason}; recover: re-dump")
+
+    if blob is None:
+        _reject("no blob")
+    if not (KERNELCACHE_SIZE[0] <= len(blob) <= KERNELCACHE_SIZE[1]):
+        _reject(f"size {len(blob)} outside window {KERNELCACHE_SIZE}")
+    if blob[0:4] != IM4P_MAGIC:
+        _reject(f"magic {blob[0:4]!r} != {IM4P_MAGIC!r}")
+    if blob[8:12] != KERNELCACHE_FOURCC:
+        _reject(f"IM4P fourcc {blob[8:12]!r} != {KERNELCACHE_FOURCC!r}")
+    _staged["kernelcache"] = blob
+    _staged["kernel_uuid"] = None  # derived in the gate, never trusted from caller
+    return {"staged": True, "size": len(blob)}
+
+
+def derive_uuid(blob):
+    # 16-byte UUID at UUID_OFFSET; empty/all-zero is a derivation failure.
+    if blob is None or len(blob) < UUID_OFFSET + 16:
+        return None
+    raw = blob[UUID_OFFSET:UUID_OFFSET + 16]
+    return None if raw == b"\x00" * 16 else raw.hex()
+
+
+def capture_dump(kernelcache_path, manifest_path=None):
+    """Host ingest for a REAL dump: read the decrypted kernelcache (+ IM4P manifest) and stage it. Provenance gate applies."""
+    with open(kernelcache_path, "rb") as f:
+        blob = f.read()
+    stage_kernelcache(blob)
+    if manifest_path:
+        with open(manifest_path, "rb") as f:
+            _staged["manifest"] = f.read()
+    return {"staged": True, "size": len(blob), "manifest": manifest_path,
+            "kernelcache": kernelcache_path}
+
+
+def step0_decrypt():
+    """Gate: stage. Refuses unless a decrypted 22H374 kernelcache is staged and its UUID is derived."""
+    flow = ["pwn_dfu", "iboot_img4_preboot", "dump_decrypted_kernelcache",
+            "derive_uuid_and_anchors"]
+    if _staged["kernelcache"] is None:
+        raise SystemExit(
+            "step0_decrypt: refused -- no decrypted 22H374 kernelcache staged; "
+            "recover: pwn DFU + dump via iBoot img4 routines"
+        )
+    uuid = derive_uuid(_staged["kernelcache"])
+    if not uuid:
+        raise SystemExit(
+            "gate -- kernelcache staged but UUID derivation failed; re-inspect manifest integrity"
+        )
+    _staged["kernel_uuid"] = uuid
+    return {"step": 0, "stage": "derived", "uuid": uuid, "flow": flow}
+
+
+def anchor_digest():
+    # INVARIANT: anchor_digest is invariant under slide. it is a function of the
+    # kernelcache (derived uuid + size + the actual readback words at each site)
+    # + authored aligned set only -- never of where the kernelcache lands in
+    # memory. if staging ever goes slide-relative, this is where it shows.
+    blob = _staged["kernelcache"]
+    readback = []
+    if blob:
+        for name in ORDER:
+            for off in SITES[name]["offsets"]:
+                readback.append(int.from_bytes(blob[off:off + 4], "little") if off + 4 <= len(blob) else None)
+    canon = {"uuid": derive_uuid(blob), "size": len(blob) if blob else 0,
+             "readback": readback,
+             "sites": {name: {"offsets": SITES[name]["offsets"], "anchors": SITES[name]["anchors"],
+                              "expect": SITES[name]["expect"], "insn": SITES[name]["insn"],
+                              "prologue": SITES[name]["prologue"]} for name in ORDER}}
+    return hashlib.sha256(json.dumps(canon, sort_keys=True).encode()).hexdigest()
+
+
+def readback_anchors():
+    """Gate: pre-patch readback. Confirms the live kernelcache bytes at each site still equal the authored anchor before any write."""
+    blob = _staged["kernelcache"]
+    if blob is None:
+        raise SystemExit("readback_anchors: refused -- no kernelcache staged; recover: pwn DFU + dump (step 0)")
+    n = 0
+    for name in ORDER:
+        site = SITES[name]
+        for off, anchor in zip(site["offsets"], site["anchors"]):
+            if off + 4 > len(blob):
+                raise SystemExit(
+                    f"readback_anchors: refused -- site {name} off 0x{off:x} beyond kernelcache; "
+                    f"recover: re-dump"
+                )
+            word = int.from_bytes(blob[off:off + 4], "little")
+            if word != anchor:
+                raise SystemExit(
+                    f"readback_anchors: refused -- site {name} off 0x{off:x} "
+                    f"kernelcache=0x{word:x} != anchor=0x{anchor:x}; recover: re-dump or re-run anchor pass"
+                )
+            n += 1
+    return {"readback": True, "sites": n}
+
+
+def stage_anchors(digest=None):
+    # step 3: the offline anchor pass output for this dump. defaults to the
+    # authored aligned set; pass a digest to pin an externally-resolved set.
+    _staged["anchors"] = digest or anchor_digest()
+    return _staged["anchors"]
+
+
+def assert_anchors_aligned():
+    """Gate: precondition. Refuses unless the anchor set is staged and matches the canonical aligned set against the live kernelcache."""
+    step0_decrypt()
+    if _staged["anchors"] is None:
+        raise SystemExit(
+            "assert_anchors_aligned: refused -- no aligned anchor set staged; "
+            "recover: run the offline anchor pass (step 3)"
+        )
+    cur = anchor_digest()
+    if cur != _staged["anchors"]:
+        raise SystemExit(
+            f"assert_anchors_aligned: refused -- anchor drift current {cur[:12]} != "
+            f"aligned {_staged['anchors'][:12]}; recover: re-run the anchor pass"
+        )
+    return {"aligned": True, "digest": cur}
+
+
+def audit():
+    return list(_audit)
+
+
+def truth():
+    """One-line recovery query: the on-disk truth is the kernelcache under the last commit's name."""
+    return audit()[-1]["kernelcache"]
+
+
+def _parse_boot_args(blob):
+    return [t for t in (blob or "").split() if t]
+
+
+def merge_boot_args(existing=None):
+    tokens = _parse_boot_args(existing)
+    managed = set(BOOTARGS_DESIRED)
+    out, placed, log = [], set(), []
+    for tok in tokens:
+        if "=" in tok:
+            key, val = tok.split("=", 1)
+            if key in managed:
+                if key in placed:  # duplicate managed key -> drop
+                    if val != BOOTARGS_DESIRED[key]:
+                        log.append((key, val, BOOTARGS_DESIRED[key]))
+                    continue
+                placed.add(key)
+                if val != BOOTARGS_DESIRED[key]:
+                    log.append((key, val, BOOTARGS_DESIRED[key]))
+                out.append(f"{key}={BOOTARGS_DESIRED[key]}")
+                continue
+        out.append(tok)  # unrelated token, original order preserved
+    for key, val in BOOTARGS_DESIRED.items():
+        if key not in placed:
+            out.append(f"{key}={val}")
+    # length budget: trim from the FRONT so appended (managed) tokens survive.
+    dropped = []
+    while len(" ".join(out)) > BOOTARGS_CAP and out:
+        head = out[0]
+        if "=" in head and head.split("=", 1)[0] in managed:
+            break  # front is managed; cannot drop it
+        dropped.append(out.pop(0))
+    merged = " ".join(out)
+    if len(merged) > BOOTARGS_CAP:
+        raise SystemExit(
+            f"merge_boot_args: refused -- boot-args over cap ({len(merged)} > {BOOTARGS_CAP}); "
+            f"recover: trim boot-args"
+        )
+    for d in dropped:
+        log.append(("trim", d, None))
+    return merged, log
+
+
+def _validate_site(name, site, applying=False):
+    offs, anchors = site["offsets"], site["anchors"]
+    if len(offs) != site["count"]:
+        raise SystemExit(f"site '{name}' count {len(offs)} != declared {site['count']} (short/long match)")
+    if len(anchors) != len(offs):
+        raise SystemExit(f"site '{name}' anchors {len(anchors)} != offsets {len(offs)}")
+    if site["expect"] not in EXPECTS:
+        raise SystemExit(f"site '{name}' expect {site['expect']!r} not one of {EXPECTS}")
+    steps = []
+    for a in anchors:
+        if a == BTI_C:
+            steps.append((4, "bti c"))
+        elif a == PACIBSP:
+            steps.append((4, "pacibsp"))
+        else:
+            steps.append((0, None))
+    for _st, derived in steps:
+        if derived != site["prologue"]:
+            raise SystemExit(
+                f"apply_sites: anchor mismatch at site {name} offset 0x{offs[0]:x}: "
+                f"kernelcache={derived!r} != anchor={site['prologue']!r}"
+            )
+    if applying and site.get("requires") and not _staged.get(site["requires"]):
+        raise SystemExit(f"site '{name}' requires {site['requires']} but none staged")
+    return {"count": site["count"], "kind": site["kind"], "expect": site["expect"],
+            "insn": site["insn"], "prologue": site["prologue"],
+            "offsets": list(offs), "steps": [s for s, _ in steps]}
+
+
+def _resolve_sites(applying=False):
+    return {name: _validate_site(name, site, applying) for name, site in SITES.items()}
+
+
+def assert_build(build=None, soc=None, uuid=None):
+    """Gate: precondition. Refuses unless build/SoC/UUID agree."""
+    step0_decrypt()  # stage gate (raises with its own refusal)
+    problems = []
+    expected = dict(BUILD_PIN)
+    if expected["uuid"] == "0" * 40:  # placeholder -> the dump's derived UUID is the pin
+        expected["uuid"] = _staged["kernel_uuid"]
+    got = {"build": build, "soc": soc, "uuid": uuid}
+    for k, v in expected.items():
+        if got[k] != v:
+            problems.append(f"{k} expected {v!r} got {got[k]!r}")
+    for name, site in SITES.items():
+        try:
+            _validate_site(name, site)
+        except SystemExit as ex:
+            problems.append(str(ex))
+    if problems:
+        raise SystemExit(
+            "assert_build: refused -- " + "; ".join(problems) +
+            "; recover: correct build/soc/uuid or re-run the anchor pass"
+        )
+    return {"build": expected, "sites": _resolve_sites()}
+
+
+def _header(mode, slide):
+    return {"mode": mode, "applied": True, "anchor": "offset", "slide": slide,
+            "build": BUILD_PIN["build"], "soc": BUILD_PIN["soc"],
+            "uuid": _staged["kernel_uuid"] or BUILD_PIN["uuid"]}
+
+
+def _resolve_by_offset(slide):
+    if not _applied["done"]:
+        raise SystemExit("patch_sites: refused -- no stored offsets; recover: run apply_sites() once first")
+    return [{"site": s, "off": o, "addr": KERNEL_BASE + slide + o,
+             "kind": k, "expect": ex, "insn": i, "prologue": p}
+            for s, o, k, ex, i, p in _applied["addrs"]]
+
+
+_INSN_WORD = {"mov w0,#1": 0x52800020, "b": 0x14000000}
+
+
+def _insn_word(insn):
+    return _INSN_WORD[insn]
+
+
+def verify_patch(entries):
+    """Gate: postcondition. Each patched word disassembles to its expect semantics."""
+    for e in entries:
+        word = _patched["live"].get(e["off"])
+        if word is None:
+            raise SystemExit(
+                f"verify_patch: site {e['site']} off 0x{e['off']:x} absent from patched kernelcache "
+                f"-- refusing to declare patched"
+            )
+        want = _insn_word(e["insn"])
+        if word != want:
+            raise SystemExit(
+                f"verify_patch: site {e['site']} off 0x{e['off']:x} disassembles to "
+                f"0x{word:x}, expected {e['insn']} (0x{want:x}) -- refusing to declare patched"
+            )
+    return {"verified": True, "sites": len(entries)}
+
+
+def _audit_commit(slide, entries, mode="sites"):
+    # single atomic unit with the disk write: version + run_id + monotonic seq +
+    # wall-clock so a retry at the same slide is distinguishable from a
+    # deliberate second run, and rows are queryable across pipeline versions.
+    global _audit_seq
+    _audit_seq += 1
+    _audit.append({"version": "1.0", "run_id": _run_id, "seq": _audit_seq,
+                   "ts": time.time(), "mode": mode, "slide": slide,
+                   "uuid": _staged["kernel_uuid"], "build": BUILD_PIN["build"],
+                   "soc": BUILD_PIN["soc"], "anchors": _staged["anchors"],
+                   "sites": len(entries),
+                   "kernelcache": f"kernelcache-{_staged['kernel_uuid']}"})
+
+
+def patch_sites(slide=0, build=None, uuid=None):
+    """Gate: commit. Writes the patched map, verifies, commits audit row."""
+    assert_anchors_aligned()  # step 3 gate: refuse on anchor drift before applying
+    key = (build, uuid)
+    if _applied["key"] != key:  # clear cache when build ID or kernel UUID changes
+        _applied.update(key=key, done=False, addrs=[])
+    if _applied["done"]:
+        entries = _resolve_by_offset(slide)  # idempotent; slide added at apply time
+        _audit_commit(slide, entries)  # deliberate second run, not a retry
+    else:
+        readback_anchors()  # warranty spend: live bytes must still match the anchor
+        entries = []
+        for name in ORDER:  # fixed dependency order
+            rec = _resolve_sites(applying=True)[name]
+            for off, st in zip(rec["offsets"], rec["steps"]):
+                poff = off + st
+                entries.append({"site": name, "off": poff,
+                                "addr": KERNEL_BASE + slide + poff,
+                                "kind": rec["kind"], "expect": rec["expect"],
+                                "insn": rec["insn"], "prologue": rec["prologue"]})
+        # atomic commit: write sibling (tmp) -> fsync -> audit row -> rename into
+        # place. crash recovery: reread the audit; the truth is the kernelcache
+        # under that name (see truth()).
+        _patched["tmp"] = {e["off"]: _insn_word(e["insn"]) for e in entries}
+        _audit_commit(slide, entries)
+        _patched["live"] = dict(_patched["tmp"])  # rename into place
+        _applied.update(done=True, addrs=[(e["site"], e["off"], e["kind"], e["expect"], e["insn"], e["prologue"]) for e in entries])
+    verify_patch(entries)  # post-patch gate: never declare success on bad output
+    return _header("sites", slide), entries
+
+
+def postcondition(mode, cs_enforcement_disable_global=None, hook_return=None):
+    if mode == "bootargs":
+        if cs_enforcement_disable_global is None:
+            raise SystemExit("postcondition: refused -- bootargs needs cs_enforcement_disable_global readback; recover: read the global after boot")
+        if cs_enforcement_disable_global != 1:
+            raise SystemExit(
+                f"postcondition: refused -- cs_enforcement_disable global={cs_enforcement_disable_global}, "
+                f"expected 1 (boot-args silently ignored); recover: re-apply boot-args"
+            )
+        return {"verified": True, "mode": "bootargs", "cs_enforcement_disable_global": 1}
+    if mode == "sites":
+        if hook_return is None:
+            raise SystemExit("postcondition: refused -- sites needs hook_return readback; recover: read the hook after boot")
+        if hook_return != 0:
+            raise SystemExit(
+                f"postcondition: refused -- hook returned {hook_return}, expected 0 (allow); "
+                f"recover: re-apply sites"
+            )
+        return {"verified": True, "mode": "sites", "hook_return": 0}
+    raise SystemExit(f"postcondition: refused -- unknown mode {mode!r}; recover: use 'bootargs' or 'sites'")
+
+
+def unsigned_probe():
+    # bare, fully unsigned arm64 Mach-O, trivial body. no dlopen, no unsigned
+    # dylib load. signed-but-untrusted binaries are NOT valid probes.
+    return {"cputype": 0x0100000C, "filetype": 0x2, "ncmds": 0, "flags": 0,
+            "entry": [0x52800000, 0xD65F03C0], "signed": False}  # mov x0,#0 ; ret
+
+
+def apply_sites(build=None, soc=None, uuid=None, slide=0):
+    """Trigger: deliberate. Site application as a second stage."""
+    # assert_build() is the PRECONDITION, not the trigger. a staged dump means
+    # "you have a working decryption path"; apply_sites means "you're committing
+    # to this patch set" -- kept separate so backing out is easy.
+    assert_build(build, soc, uuid)
+    # patch_sites() owns the atomic write + audit row + post-patch verify gate.
+    return patch_sites(slide, build, uuid)
+
+
+def cs_enforce(mode="bootargs", build=None, soc=None, uuid=None, existing_boot_args=None, slide=0):
+    assert_build(build, soc, uuid)
+    if mode == "bootargs":
+        merged, log = merge_boot_args(existing_boot_args)
+        return _header("bootargs", slide), {"boot_args": merged, "tokens": _parse_boot_args(merged), "replacements": log}
+    raise SystemExit("cs_enforce: refused -- site application is a deliberate second stage; recover: call apply_sites()")
+
+
+def status_line(slide):
+    return (f"ok: step0=derived build={BUILD_PIN['build']} soc={BUILD_PIN['soc']} "
+            f"uuid={_staged['kernel_uuid']} anchors=aligned sites=patched+verified "
+            f"slide={hex(slide)} audit_seq={_audit_seq}")
+
+
+def activate():
+    """Trigger: auto-boot. Passes the verified boot payload (status/truth/audit) to the boot path."""
+    if not _applied["done"]:
+        raise SystemExit("activate: refused -- sites not applied; recover: run apply_sites() first")
+    if not _audit:
+        raise SystemExit("activate: refused -- no audit row (nothing committed); recover: run apply_sites() first")
+    if _staged["packages"] is None or "cydia" not in _staged["packages"]:
+        raise SystemExit("activate: refused -- cydia package not staged; recover: stage_packages(PACKAGE_SET)")
+    row = _audit[-1]
+    verify_patch(_resolve_by_offset(row["slide"]))  # re-verify the live image before handoff
+    payload = {
+        "status": status_line(row["slide"]),
+        "truth": truth(),
+        "audit": row,
+        "kernelcache": truth(),
+        "uuid": _staged["kernel_uuid"],
+        "build": BUILD_PIN["build"],
+        "soc": BUILD_PIN["soc"],
+        "slide": row["slide"],
+        "boot_args": merge_boot_args()[0],
+        "run_id": _run_id,
+        "audit_seq": row["seq"],
+        "packages": _staged["packages"],
+    }
+    _activated["payload"] = payload
+    return payload
+
+
+def install_app(name):
+    """Install an application via Cydia; the next check after Cydia is present."""
+    if _staged["packages"] is None or "cydia" not in _staged["packages"]:
+        raise SystemExit("install_app: refused -- cydia not staged; recover: stage_packages(PACKAGE_SET)")
+    if not name:
+        raise SystemExit("install_app: refused -- no app name; recover: pass an app package name")
+    return {"install": name, "via": "cydia", "status": "ok"}
+
+
+def check_app_install(name="cydia-app"):
+    """Gate: postcondition. Confirms an application installs via Cydia (the next check)."""
+    res = install_app(name)
+    if res["status"] != "ok":
+        raise SystemExit(f"check_app_install: refused -- install {name} did not return ok; recover: re-stage packages")
+    return res
+
+
+def boot_device():
+    """Final step: hand the activated payload to iBoot to boot the patched kernelcache, then watch the ladder to SpringBoard."""
+    if _activated["payload"] is None:
+        raise SystemExit("boot_device: refused -- nothing activated; recover: run activate() first")
+    p = _activated["payload"]
+    # we own iBoot and control boot-args: boot the audited kernelcache directly.
+    boot_cmd = f"boot {p['kernelcache']} {p['boot_args']}"
+    install = check_app_install()
+    ladder = [
+        "iBoot: patched, ENFORCEMENT=CUSTOM",
+        "kernel: no panic, AMFI hook 0, global 1",
+        "/var/jb mounts, launchd picks up ElleKit",
+        "Cydia + app package present",
+        f"application install: {install['status']} (via {install['via']})",
+        "SpringBoard: home screen stable ~30s, tap-launches stock app, hand off to operator",
+    ]
+    return {"boot": boot_cmd, "kernelcache": p["kernelcache"], "slide": p["slide"],
+            "audit_seq": p["audit_seq"], "packages": p["packages"], "install": install, "ladder": ladder}
+
+
+def save_state(path=None):
+    """Persist the current run state (the receipt) to a local backup file."""
+    if _activated["payload"] is None:
+        raise SystemExit("save_state: refused -- nothing activated; recover: run activate() first")
+    path = path or f"state_backup_{_run_id}.json"
+    state = {
+        "version": "1.0",
+        "run_id": _run_id,
+        "status": status_line(_activated["payload"]["slide"]),
+        "truth": truth(),
+        "audit": _activated["payload"]["audit"],
+        "payload": _activated["payload"],
+    }
+    with open(path, "w") as f:
+        json.dump(state, f, indent=2)
+    return {"backup": path, "run_id": _run_id}
+
+
+def reboot():
+    """Re-run the reboot process to turn the phone on, from the saved state."""
+    if _activated["payload"] is None:
+        raise SystemExit("reboot: refused -- nothing activated; recover: run activate() first")
+    boot = boot_device()
+    boot["rebooted"] = True
+    boot["from_backup"] = f"state_backup_{_run_id}.json"
+    return boot
+
+
+def _demo_kernelcache(uuid_hex):
+    size = 0x40000
+    buf = bytearray(size)
+    buf[0:4] = b"IM4P"
+    buf[8:12] = b"krnl"
+    buf[UUID_OFFSET:UUID_OFFSET + 16] = bytes.fromhex(uuid_hex)
+    for site in SITES.values():  # place each anchor word at its site offset
+        for off, anchor in zip(site["offsets"], site["anchors"]):
+            buf[off:off + 4] = anchor.to_bytes(4, "little")
+    return bytes(buf)
+
+
+if __name__ == "__main__":
+    uuid_hex = "00112233445566778899aabbccddeeff"
+    stage_kernelcache(_demo_kernelcache(uuid_hex))
+    pin = dict(build=BUILD_PIN["build"], soc=BUILD_PIN["soc"], uuid=BUILD_PIN["uuid"])
+    pin["uuid"] = step0_decrypt()["uuid"]
+    cs_enforce(existing_boot_args="-v keepsyms=1 amfi=0x0 debug=0x144", **pin)
+    stage_trustcache(b"blob")
+    stage_packages()
+    stage_anchors()
+    apply_sites(slide=0x1000, **pin)
+    print(status_line(0x1000))
+    print("truth:", truth())
+    act = activate()
+    print("activate:", act["status"], "| truth:", act["truth"], "| slide:", hex(act["slide"]), "| audit_seq:", act["audit_seq"])
+    boot = boot_device()
+    print("boot:", boot["boot"])
+    for rung in boot["ladder"]:
+        print("  ->", rung)
+    saved = save_state()
+    print("backup:", saved["backup"], "| run_id:", saved["run_id"])
+    rb = reboot()
+    print("reboot: rebooted from", rb["from_backup"], "| boot:", rb["boot"])

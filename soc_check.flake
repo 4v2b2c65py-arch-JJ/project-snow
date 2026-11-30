@@ -1,0 +1,151 @@
+# soc check: determine the connected idevice's SoC from the USB bus (no pinned SoC)
+# compatible = an Apple device is present on the USB bus and its chip resolves to a known SoC
+import subprocess
+
+IDEVICE_ID = "/usr/local/bin/idevice_id"
+IDEVICE_INFO = "/usr/local/bin/ideviceinfo"
+
+# Apple silicon ChipID -> SoC name (used to resolve compatibility from the bus)
+CHIP_SOC = {
+    0x8960: "A7",
+    0x8003: "A8",
+    0x8010: "A9",
+    0x8012: "A11",
+    0x8015: "A10",
+    0x8020: "A12",
+    0x8030: "A13",
+    0x8101: "A14",
+    0x8110: "A15",
+    0x8120: "A16",
+    0x8130: "A17",
+}
+
+APPLE_VENDOR = 0x05AC
+
+REFUSE = "soc_check: refused -- {why}; recover: {fix}"
+
+
+def _run(cmd, timeout=8):
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return ((out.stdout or "") + (out.stderr or "")).strip()
+    except Exception:
+        return ""
+
+
+def _refuse(why, fix):
+    return {"ok": False, "status": REFUSE.format(why=why, fix=fix)}
+
+
+def usb_bus():
+    # enumerate the USB bus (ioreg IOUSB) and keep Apple devices
+    out = _run(["ioreg", "-p", "IOUSB", "-l"])
+    devices = []
+    cur = {}
+    for line in out.splitlines():
+        line = line.strip()
+        if line.startswith('"idVendor"'):
+            try:
+                cur["idVendor"] = int(line.split("=")[1].strip())
+            except (ValueError, IndexError):
+                pass
+        elif line.startswith('"idProduct"'):
+            try:
+                cur["idProduct"] = int(line.split("=")[1].strip())
+            except (ValueError, IndexError):
+                pass
+        elif line.startswith('"USB Product Name"'):
+            try:
+                cur["name"] = line.split("=", 1)[1].strip().strip('"')
+            except IndexError:
+                pass
+        if line.startswith("}") and cur:
+            if cur.get("idVendor") == APPLE_VENDOR:
+                devices.append(cur)
+            cur = {}
+    if cur and cur.get("idVendor") == APPLE_VENDOR:
+        devices.append(cur)
+    return devices
+
+
+def connected_udids():
+    return [l.strip() for l in _run([IDEVICE_ID, "-l"]).splitlines() if l.strip()]
+
+
+def device_path():
+    # direct path to the connected idevice, resolved from the USB bus
+    bus = usb_bus()
+    udids = connected_udids()
+    if not bus and not udids:
+        return {"transport": "none", "udid": None, "bus": []}
+    return {
+        "transport": "usb",
+        "udid": udids[0] if udids else None,
+        "bus": bus,
+    }
+
+
+def soc_read(udid=None):
+    def k(key):
+        cmd = [IDEVICE_INFO] + (["-u", udid] if udid else []) + ["-k", key]
+        return _run(cmd)
+
+    return {
+        "product_type": k("ProductType"),
+        "chip_id": k("ChipID"),
+        "cpu_architecture": k("CPUArchitecture"),
+        "build_version": k("BuildVersion"),
+        "product_version": k("ProductVersion"),
+    }
+
+
+def _chip_id_int(raw):
+    try:
+        return int(raw, 0) if raw else None
+    except ValueError:
+        return None
+
+
+def soc_from_chip(chip):
+    return CHIP_SOC.get(chip)
+
+
+def soc_compatible(info):
+    # compatible when the chip on the bus resolves to a known Apple SoC
+    chip = _chip_id_int(info.get("chip_id"))
+    soc = soc_from_chip(chip)
+    if soc is None:
+        return False, None, "chip_id {0} is not a recognised Apple SoC".format(info.get("chip_id"))
+    return True, soc, "ok"
+
+
+def soc_check(udid=None):
+    path = device_path()
+    if path["transport"] == "none":
+        return _refuse("no Apple device on the usb bus", "connect the idevice over usb, then re-run")
+    if not path["udid"]:
+        return _refuse("Apple device on the usb bus but no paired udid", "unlock the device and trust the host, then re-run")
+
+    info = soc_read(path["udid"])
+    if not info.get("product_type") or (info.get("chip_id") or "").startswith("ERROR"):
+        return _refuse("device on the usb bus did not answer ideviceinfo", "check the cable/port and that the device is unlocked")
+
+    ok, soc, why = soc_compatible(info)
+    if not ok:
+        return _refuse(why, "connect a device whose chip resolves to a known Apple SoC")
+
+    return {
+        "ok": True,
+        "status": "ok: soc={0} transport=usb udid={1} product={2} build={3}".format(
+            soc, path["udid"], info.get("product_type"), info.get("build_version")
+        ),
+        "path": path,
+        "soc": soc,
+        "compatible": True,
+        "info": info,
+    }
+
+
+if __name__ == "__main__":
+    import json
+    print(json.dumps(soc_check(), default=str))

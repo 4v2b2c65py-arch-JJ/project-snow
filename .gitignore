@@ -19,6 +19,8 @@ mdm_cred.txt
 agent_patch_note.txt
 service_protection/
 missing.txt
+state_backup_*.json
+dump/
 
 # OS
 .DS_Store

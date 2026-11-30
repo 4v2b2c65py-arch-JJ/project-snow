@@ -64,6 +64,7 @@
     "sound.flake",
     "spectrum_cache.flake",
     "spirit.flake",
+    "soc_check.flake",
     "ssh.flake",
     "ssh_client.flake",
     "tree.flake",

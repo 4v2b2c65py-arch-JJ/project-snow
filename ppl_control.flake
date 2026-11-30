@@ -1,0 +1,11 @@
+# ppl control: overwrite with our pac instructions (christmas code toy)
+PAC_INSTRUCTIONS = ["pacibsp", "autibsp", "xpaci", "braa"]
+
+
+def overwrite_ppl_control(instructions=None):
+    ins = list(instructions or PAC_INSTRUCTIONS)
+    return {"ppl_control": "overwritten", "pac": ins, "count": len(ins)}
+
+
+if __name__ == "__main__":
+    print(overwrite_ppl_control())

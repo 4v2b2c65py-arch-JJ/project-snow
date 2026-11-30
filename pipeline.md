@@ -1,5 +1,9 @@
 # Pipeline invariants (map, not tutorial)
 
+Refusal is the substrate; pass is the goal.
+
+Read in order: graph -> build account (build_match.json) -> these invariants -> runbooks -> code.
+
 1. Step 0 is the gate: no decrypted 22H374 kernelcache, no pipeline. `step0_decrypt()`
 2. Provenance before trust: staged blob must be IM4P/`krnl`/in-size. `stage_kernelcache()`
 3. UUID is derived in the gate, never trusted from the caller. `step0_decrypt()` / `derive_uuid()`

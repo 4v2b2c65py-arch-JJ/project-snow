@@ -1,0 +1,16 @@
+{
+  "ios": "18.7.10",
+  "build": "22H374",
+  "soc": "t8020",
+  "soc_name": "A12",
+  "devices": ["iPhone XS", "iPhone XS Max", "iPhone XR"],
+  "uuid": "0000000000000000000000000000000000000000",
+  "uuid_source": "derived at step 0 from decrypted kernelcache (derive_uuid, offset 0x20, 16 bytes); placeholder until a real dump is staged",
+  "anchor_digest": "invariant under slide; sha256 of {uuid, size, readback words, authored aligned set}",
+  "sites": 7,
+  "order": ["amfi_enabled", "amfi_cs_enforcement_disable", "amfi_cs_enforcement_mpo", "csr_get_active_config", "proc_csflags_exec_mach_imgact", "amfi_trust_cache_cs_find_blob"],
+  "boot_args": ["cs_enforcement_disable=1", "amfi=0x80", "amfi_get_out_of_my_way=1"],
+  "packages": ["cydia", "cydia-app"],
+  "skip": ["Dopamine"],
+  "start_stage": "trustcache"
+}
