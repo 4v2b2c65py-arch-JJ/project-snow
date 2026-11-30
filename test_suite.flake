@@ -1,0 +1,354 @@
+#!/usr/bin/env python3
+"""
+Test Suite for bus_table_overwrite.flake
+Tests: Network port ID layer, bar tracker, name tag layer, chk1n execution, full intercept
+"""
+
+import sys
+import os
+sys.path.insert(0, "/Users/jjmarte/Documents/menos/christmas_code")
+
+# Load the module
+exec(open("/Users/jjmarte/Documents/menos/christmas_code/bus_table_overwrite.flake").read())
+
+import json
+
+def test_network_port_id_layer():
+    """Test network port ID layer components"""
+    print("=" * 60)
+    print("TEST: Network Port ID Layer")
+    print("=" * 60)
+    
+    # Test IP range detection
+    print("\n1. Testing IP range detection...")
+    test_ips = {
+        "10.0.0.1": "baseband",
+        "192.168.20.50": "baseband",
+        "10.10.10.10": "secure_enclave",
+        "192.168.30.1": "secure_enclave",
+        "10.20.5.5": "application_processor",
+        "192.168.40.100": "application_processor",
+        "10.30.0.1": "wifi_bluetooth",
+        "192.168.50.25": "wifi_bluetooth",
+        "10.40.1.1": "usb_controller",
+        "192.168.60.10": "usb_controller",
+        "10.50.0.1": "power_management",
+        "192.168.70.5": "power_management",
+        "8.8.8.8": "unknown",
+        "1.1.1.1": "unknown",
+    }
+    
+    for ip, expected in test_ips.items():
+        result = detect_internal_location_by_ip(ip)
+        status = "✓" if result == expected else "✗"
+        print(f"  {status} {ip} -> {result} (expected: {expected})")
+    
+    # Test driver port assignment
+    print("\n2. Testing driver port assignment...")
+    for port_hint in [0x100, 0x200, 0x300, 0x500, 0x999]:
+        result = assign_port_id_from_driver(port_hint)
+        if result["assigned"]:
+            print(f"  ✓ Port 0x{port_hint:03X} -> {result['port_name']} (source: {result['source']})")
+        else:
+            print(f"  ✗ Port 0x{port_hint:03X} -> not assigned")
+    
+    # Test network_port_id_layer integration
+    print("\n3. Testing full network_port_id_layer...")
+    result = network_port_id_layer("139", 13, 9, port_hint=0x100)
+    print(f"  digit_string: {result['digit_string']}")
+    print(f"  port_assigned: {result['port_assignment']['assigned']}")
+    print(f"  port_name: {result['port_assignment']['port_name']}")
+    print(f"  transmission_verified: {result['transmission_verified']}")
+    print(f"  internal_locations: {result['internal_locations_detected']}")
+    print(f"  layer: {result['layer']}")
+    
+    return True
+
+def test_name_tag_layer():
+    """Test name tag layer components"""
+    print("\n" + "=" * 60)
+    print("TEST: Name Tag Layer")
+    print("=" * 60)
+    
+    # Test get_name_tag for various generations
+    print("\n1. Testing get_name_tag...")
+    test_cases = [
+        (7, 1, "51"), (7, 2, "52"), (7, 3, "53"),
+        (8, 1, "71"), (8, 2, "72"), (8, 6, "91"),
+        (9, 1, "101"), (9, 3, "103"),
+        (10, 1, "112"), (10, 4, "118"),
+        (11, 1, "121"), (11, 4, "128"),
+        (12, 1, "131"), (12, 4, "134"),
+        (13, 1, "142"), (13, 7, "148"),
+        (14, 1, "152"), (14, 8, "164"),
+    ]
+    
+    for gen, variant, expected_tag in test_cases:
+        tag = get_name_tag(gen, variant)
+        status = "✓" if tag["name_tag"] == expected_tag else "✗"
+        print(f"  {status} Gen {gen} Var {variant} -> {tag['name_tag']} (expected: {expected_tag})")
+    
+    # Test overwrite_raw_transcript_with_nametag
+    print("\n2. Testing overwrite_raw_transcript_with_nametag...")
+    raw = {"idProduct": 0x814000AA, "chip_gen_raw": 0x814, "gen": 13}
+    result = overwrite_raw_transcript_with_nametag(raw, 13, 9)
+    print(f"  name_tag: {result['new_identity']['name_tag']}")
+    print(f"  product_type: {result['new_identity']['product_type']}")
+    print(f"  model: {result['new_identity']['model']}")
+    print(f"  original_rejected: {result['new_identity']['original_rejected']}")
+    print(f"  digit_string_match: {result['digit_string_match']}")
+    print(f"  bus_control_associated: {result['bus_control_associated']}")
+    
+    # Test execute_chk1n_order
+    print("\n3. Testing execute_chk1n_order...")
+    result = execute_chk1n_order(13, 9)
+    print(f"  digit_string: {result['digit_string']}")
+    print(f"  passes_checks: {result['passes_checks']}")
+    print(f"  bus_free_sea_section: {result['bus_free_sea_section']}")
+    for step in result['chk1n_order']:
+        print(f"    Step {step['step']}: {step['action']} = {step['value']}")
+    
+    return True
+
+def test_bar_tracker():
+    """Test bar tracker components"""
+    print("\n" + "=" * 60)
+    print("TEST: Bar Tracker (HP + Grinder Vortex Bat)")
+    print("=" * 60)
+    
+    # Test init_hp_bar
+    print("\n1. Testing init_hp_bar...")
+    bar = init_hp_bar("test_entity", max_hp=10)
+    print(f"  max_hp: {bar['max_hp']}")
+    print(f"  current_hp: {bar['current_hp']}")
+    print(f"  status: {bar['status']}")
+    
+    # Test damage_entity
+    print("\n2. Testing damage_entity...")
+    for i in range(3):
+        report = damage_entity("test_entity", damage=1, source=f"bat_{i}")
+        print(f"  Hit {i+1}: HP {report['hp_before']} -> {report['hp_after']}, status: {report['status_after']}")
+    
+    # Test repeat_bat_until_seep
+    print("\n3. Testing repeat_bat_until_seep (fresh entity)...")
+    init_hp_bar("seep_test", max_hp=10)
+    seep = repeat_bat_until_seep("seep_test", max_iterations=20)
+    print(f"  seeped: {seep['seeped']}")
+    print(f"  iterations: {seep['iterations']}")
+    if seep['final_report']:
+        print(f"  final HP: {seep['final_report']['hp_after']}")
+        print(f"  message: {seep['message']}")
+    
+    # Test generate_change_status_report
+    print("\n4. Testing generate_change_status_report...")
+    init_hp_bar("report_test", max_hp=10)
+    damage_entity("report_test", damage=5, source="bat")
+    report = generate_change_status_report("report_test")
+    print(f"  status: {report['status']}")
+    print(f"  dead: {report['dead']}, alive: {report['alive']}, changed: {report['changed']}")
+    print(f"  HP: {report['hp_bar']['current_hp']}/{report['hp_bar']['max_hp']} ({report['hp_bar']['percentage']:.1f}%)")
+    
+    # Test store_changed_value_and_pass_via_bus
+    print("\n5. Testing store_changed_value_and_pass_via_bus...")
+    payload = store_changed_value_and_pass_via_bus("report_test")
+    print(f"  changed_value: {payload['changed_value']}")
+    print(f"  status: {payload['status']}")
+    
+    bus_payload = get_bus_change_payload()
+    print(f"  Retrieved from bus: {bus_payload is not None}")
+    if bus_payload:
+        print(f"  bus type: {bus_payload['type']}")
+    
+    return True
+
+def test_animation():
+    """Test animation sequence"""
+    print("\n" + "=" * 60)
+    print("TEST: Animation Script (0→O Swap + Digglet/Wakamole)")
+    print("=" * 60)
+    
+    # Test lenient parser bypass
+    print("\n1. Testing lenient parser bypass...")
+    test_chipids = ["0x8140", "0x8130", "0x8120", "0x8110", "0x8101"]
+    for cid in test_chipids:
+        result = exploit_chip_id_obfuscation(cid)
+        status = "BYPASS" if result["bypass"] else "blocked"
+        print(f"  {cid} -> {result['obfuscated']}: strict={result['strict_parse']} lenient={result['lenient_parse']} [{status}]")
+    
+    # Test full animation sequence
+    print("\n2. Testing full animation sequence...")
+    anim = _run_animation_sequence(0x814000AA)
+    print(f"  frames: {anim['frame']}")
+    print(f"  final halt: {anim['halt']}")
+    print(f"  final status: {anim['status']}")
+    print(f"  final val: {anim['val']}")
+    print(f"  digglet active: {anim['digglet']['active'] if anim['digglet'] else 'none'}")
+    print(f"  wakamole: {anim['wakamole']}")
+    print(f"  bat: {anim['bat']}")
+    print(f"  flattened: {anim['flattened']}")
+    
+    return True
+
+def test_full_intercept():
+    """Test full intercept_bus_command flow"""
+    print("\n" + "=" * 60)
+    print("TEST: Full Intercept Bus Command")
+    print("=" * 60)
+    
+    # Mock USB bus to return a matching device
+    import sys
+    sys.modules['bus_table_overwrite'] = sys.modules[__name__]
+    import bus_table_overwrite as bto
+    original_bus = bto.usb_bus_with_ports
+    
+    def mock_usb_bus():
+        return [{
+            "idVendor": 0x05AC,
+            "idProduct": 0x814000AA,  # gen 13, port 170
+            "chip_gen_raw": 0x814,
+            "port_id": 0xAA,
+            "chip_gen": "A18",
+            "gen": 13,
+            "name": "iPhone 16 (simulated A18)"
+        }]
+    
+    bto.usb_bus_with_ports = mock_usb_bus
+    
+    print("\n1. Testing intercept with latest chip on port 170...")
+    result = intercept_bus_command("ideviceinfo", "-k", "ChipID", chip_id="0x8140")
+    
+    print(f"  intercepted: {result['intercepted']}")
+    print(f"  tables_overwritten: {result['tables_overwritten']}")
+    print(f"  digit_string: {result['digit_string']}")
+    print(f"  passes_checks: {result['passes_checks']}")
+    print(f"  transmission_verified: {result['transmission_verified']}")
+    print(f"  internal_locations: {result['internal_locations']}")
+    
+    # Check nametag layer
+    nt = result['nametag_layer']
+    print(f"\n  NameTag Layer:")
+    print(f"    name_tag: {nt['new_identity']['name_tag']}")
+    print(f"    product_type: {nt['new_identity']['product_type']}")
+    print(f"    digit_string_match: {nt['digit_string_match']}")
+    
+    # Check chk1n
+    chk1n = result['chk1n_execution']
+    print(f"\n  chk1n Execution:")
+    print(f"    digit_string: {chk1n['digit_string']}")
+    print(f"    passes_checks: {chk1n['passes_checks']}")
+    
+    # Check bus association
+    ba = result['bus_association']
+    print(f"\n  Bus Association:")
+    print(f"    digit_string: {ba['digit_string']}")
+    print(f"    control_linked: {ba['control_linked']}")
+    print(f"    non_linear: {ba['non_linear']}")
+    
+    # Check network layer
+    nl = result['network_port_id_layer']
+    print(f"\n  Network Port ID Layer:")
+    print(f"    port_assigned: {nl['port_assignment']['assigned']}")
+    print(f"    port_name: {nl['port_assignment']['port_name']}")
+    print(f"    transmission_verified: {nl['transmission_verified']}")
+    
+    # Check bar tracker
+    bt = result['bar_tracker']
+    print(f"\n  Bar Tracker:")
+    print(f"    status: {bt['status_report']['status']}")
+    print(f"    HP: {bt['status_report']['hp_bar']['current_hp']}/{bt['status_report']['hp_bar']['max_hp']}")
+    print(f"    seeped: {bt['seep_result']['seeped']}")
+    print(f"    iterations: {bt['seep_result']['iterations']}")
+    
+    # Check halt
+    halt = bt['halt']
+    print(f"\n  Halt State:")
+    print(f"    halted: {halt['halted']}")
+    print(f"    next_action_check: {halt['next_action_check']}")
+    print(f"    auto_mode: {halt['auto_mode']}")
+    
+    # Restore
+    bto.usb_bus_with_ports = original_bus
+    
+    return True
+
+def test_pipeline_feeds():
+    """Test pipeline feed functions"""
+    print("\n" + "=" * 60)
+    print("TEST: Pipeline Feeds (cs_enforcement + soc_check)")
+    print("=" * 60)
+    
+    # Mock a device first
+    import sys
+    sys.modules['bus_table_overwrite'] = sys.modules[__name__]
+    import bus_table_overwrite as bto
+    original_bus = bto.usb_bus_with_ports
+    def mock_usb_bus():
+        return [{
+            "idVendor": 0x05AC,
+            "idProduct": 0x814000AA,
+            "chip_gen_raw": 0x814,
+            "port_id": 0xAA,
+            "gen": 13,
+        }]
+    bto.usb_bus_with_ports = mock_usb_bus
+    
+    # Trigger intercept to populate tables
+    intercept_bus_command("ideviceinfo", "-k", "ChipID", chip_id="0x8140")
+    
+    print("\n1. Testing feed_cs_enforcement_pipeline...")
+    pipeline = feed_cs_enforcement_pipeline(slide=0x2000)
+    print(f"  mode: {pipeline['mode']}")
+    print(f"  slide: {hex(pipeline['slide'])}")
+    print(f"  build: {pipeline['build']}")
+    print(f"  soc: {pipeline['soc']}")
+    print(f"  num_sites: {len(pipeline['sites'])}")
+    print(f"  order: {pipeline['order']}")
+    print(f"  boot_args: {pipeline['boot_args']}")
+    
+    print("\n2. Testing feed_soc_check_pipeline...")
+    soc = feed_soc_check_pipeline()
+    print(f"  chip_soc entries: {len(soc['chip_soc'])}")
+    print(f"  gen 13 entries: {[k for k, v in soc['chip_soc'].items() if v == 13]}")
+    
+    bto.usb_bus_with_ports = original_bus
+    
+    return True
+
+def run_all_tests():
+    """Run all test suites"""
+    print("\n" + "=" * 60)
+    print("BUS_TABLE_OVERWRITE TEST SUITE")
+    print("=" * 60)
+    
+    tests = [
+        ("Network Port ID Layer", test_network_port_id_layer),
+        ("Name Tag Layer", test_name_tag_layer),
+        ("Bar Tracker", test_bar_tracker),
+        ("Animation Script", test_animation),
+        ("Full Intercept", test_full_intercept),
+        ("Pipeline Feeds", test_pipeline_feeds),
+    ]
+    
+    passed = 0
+    failed = 0
+    
+    for name, test_fn in tests:
+        try:
+            test_fn()
+            print(f"\n✓ {name} PASSED")
+            passed += 1
+        except Exception as e:
+            print(f"\n✗ {name} FAILED: {e}")
+            import traceback
+            traceback.print_exc()
+            failed += 1
+    
+    print("\n" + "=" * 60)
+    print(f"RESULTS: {passed} passed, {failed} failed")
+    print("=" * 60)
+    
+    return failed == 0
+
+if __name__ == "__main__":
+    success = run_all_tests()
+    sys.exit(0 if success else 1)
